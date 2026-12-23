@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">NetMode</string>
+    <string name="tile_label">4G / 5G</string>
+    <string name="setup_title">Set up NetMode</string>
+    <string name="advanced_title">Advanced</string>
+</resources>
