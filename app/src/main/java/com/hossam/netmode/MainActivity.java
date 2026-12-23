@@ -100,8 +100,15 @@ public class MainActivity extends Activity implements ShizukuController.Listener
         Ui.systemBars(this, palette);
 
         shizuku.addListener(this);
+        java.util.List<String> ask = new java.util.ArrayList<>();
         if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.READ_PHONE_STATE}, REQ_PHONE_STATE);
+            ask.add(Manifest.permission.READ_PHONE_STATE);
+        }
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            ask.add(Manifest.permission.POST_NOTIFICATIONS);
+        }
+        if (!ask.isEmpty()) {
+            requestPermissions(ask.toArray(new String[0]), REQ_PHONE_STATE);
         }
         if (shizuku.isBinderAlive() && !shizuku.hasPermission()) {
             shizuku.requestPermission();

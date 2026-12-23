@@ -1,9 +1,11 @@
 package com.hossam.netmode.ui;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -30,6 +32,7 @@ public class SetupActivity extends Activity {
     private static final long PAIR_WATCH_MS = 300_000;
     private static final long CONNECT_WATCH_MS = 20_000;
     private static final long STATE_POLL_MS = 1200;
+    private static final int REQ_NOTIFICATIONS = 77;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -108,6 +111,24 @@ public class SetupActivity extends Activity {
     protected void onPause() {
         main.removeCallbacks(statePoll);
         super.onPause();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_NOTIFICATIONS) {
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+            status = "Notifications allowed.";
+            statusIsError = false;
+            startPairing();
+        } else {
+            status = "Notifications are blocked, so NetMode cannot show the code prompt. Allow them in "
+                    + "Settings → Apps → NetMode → Notifications, then tap Pair this phone again.";
+            statusIsError = true;
+            render();
+        }
     }
 
     @Override
@@ -261,6 +282,13 @@ public class SetupActivity extends Activity {
 
     private void startPairing() {
         if (pairing) {
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            status = "Allow notifications so NetMode can ask you for the 6-digit pairing code.";
+            statusIsError = true;
+            render();
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIFICATIONS);
             return;
         }
         pairing = true;
