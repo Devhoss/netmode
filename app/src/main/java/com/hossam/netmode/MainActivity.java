@@ -538,7 +538,7 @@ public class MainActivity extends Activity implements ShizukuController.Listener
             return "No SIM card found";
         }
         if (paired) {
-            return "Reconnect after restart";
+            return "Wireless debugging is off";
         }
         return "Finish setup";
     }
@@ -552,8 +552,9 @@ public class MainActivity extends Activity implements ShizukuController.Listener
             return "NetMode can only switch network modes on a phone with a mobile connection.";
         }
         if (paired) {
-            return "Android switches Wireless debugging off when the phone restarts. Tap Reconnect and "
-                    + "NetMode walks you through turning it on again.";
+            return "NetMode can only switch modes while Wireless debugging is on. Android turns it off "
+                    + "when the phone restarts, and it can be switched off at any time. Turn it back on "
+                    + "in Developer options, then tap Reconnect.";
         }
         if (extra != null && !extra.isEmpty()) {
             return "NetMode needs one quick setup before it can change your network mode. (" + extra + ")";

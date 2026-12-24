@@ -45,6 +45,7 @@ public class SetupActivity extends Activity {
     private boolean paired;
     private boolean devEnabled;
     private boolean working;
+    private boolean needManualPort;
     private boolean pairing;
     private boolean done;
     private String status;
@@ -187,6 +188,10 @@ public class SetupActivity extends Activity {
                 "NetMode connects to the phone itself and finds the right port automatically.",
                 done ? "Done" : (working ? "Connecting\u2026" : (paired ? "Connect" : "Connect")),
                 done ? this::finish : (working ? null : this::connect)));
+        if (needManualPort && !done && !working) {
+            content.addView(Ui.gap(this, 8));
+            content.addView(Ui.textButton(this, palette, "Enter the port shown in Settings", this::promptPort));
+        }
 
         if (status != null) {
             content.addView(Ui.gap(this, 16));
@@ -204,7 +209,7 @@ public class SetupActivity extends Activity {
         content.addView(Ui.text(this, "Wireless debugging resets when the phone restarts. NetMode never turns it "
                 + "on for you.", 12.5f, palette.onSurfaceVariant, false));
 
-        if (paired) {
+        if (paired && !needManualPort) {
             content.addView(Ui.textButton(this, palette, "Enter the connection port manually", this::promptPort));
         }
     }
@@ -353,14 +358,11 @@ public class SetupActivity extends Activity {
                     failure = e.getMessage();
                 }
             }
-            final String err = failure;
             main.post(() -> {
-                status = "Looking for the Wireless debugging port\u2026";
+                status = "Looking for the Wireless debugging port\u2026 keep the Wireless debugging screen "
+                        + "open on the phone.";
                 render();
                 startConnectWatch();
-                if (err != null) {
-                    main.postDelayed(() -> { }, 0);
-                }
             });
         });
     }
@@ -381,8 +383,10 @@ public class SetupActivity extends Activity {
             if (working) {
                 stopWatch();
                 working = false;
-                status = "Could not find the phone's Wireless debugging port. Make sure Wireless debugging is on, "
-                        + "then tap Connect again.";
+                needManualPort = true;
+                status = "NetMode could not find the port automatically. Open Settings → Developer options "
+                        + "→ Wireless debugging, read the number after the colon next to "
+                        + "“IP address & Port”, and enter it here.";
                 statusIsError = true;
                 render();
             }
@@ -440,7 +444,10 @@ public class SetupActivity extends Activity {
                     String v = input.getText().toString().trim();
                     if (!v.isEmpty()) {
                         bridge.setConnectPort(v);
-                        toast("Connection port saved. Tap Connect.");
+                        needManualPort = false;
+                        status = "Connection port saved. Tap Connect.";
+                        statusIsError = false;
+                        render();
                     }
                 })
                 .setNegativeButton("Cancel", null)
