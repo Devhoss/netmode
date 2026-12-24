@@ -1,16 +1,26 @@
 package com.hossam.netmode.service;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.lang.reflect.Method;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Talks to the platform phone service the way the framework does. Method lookup is by name and
  * arity because the ITelephony AIDL shape differs per OEM and release: Samsung One UI 8 exposes
  * {@code setAllowedNetworkTypesForReason(int, int, long)}, AOSP Android 16 a five-argument variant
  * that also takes calling package and feature id.
+ * <p>
+ * Android 17 blocks the reflective call (hidden-API enforcement surfaces as
+ * {@code NoSuchMethodException} even though the method exists), so the write falls back to the
+ * framework's own shell entry point, {@code cmd phone set-allowed-network-types-for-users}, which is
+ * the supported way for a shell-uid process to change this preference. The read path is not affected.
  */
 public final class ReflectiveTelephony {
 
     private static final String CALLING_PACKAGE = "com.android.shell";
+    private static final String CMD = "/system/bin/cmd";
+    private static final long SHELL_TIMEOUT_SECONDS = 8;
 
     private ReflectiveTelephony() {
     }
@@ -70,11 +80,56 @@ public final class ReflectiveTelephony {
                 new Object[]{subId, reason})).longValue();
     }
 
-    public static boolean setAllowedNetworkTypes(int subId, int reason, long types) throws Exception {
+    /**
+     * @param slot the SIM slot (not the subscription id) the target subscription lives in; negative when
+     *             unknown, which only disables the shell fallback.
+     */
+    public static boolean setAllowedNetworkTypes(int subId, int slot, int reason, long types)
+            throws Exception {
         Object phone = phoneService();
-        invoke(phone, "setAllowedNetworkTypesForReason",
-                new Object[]{subId, reason, types},
-                new Object[]{subId, reason, types, CALLING_PACKAGE, null});
-        return true;
+        Exception reflectionFailure;
+        try {
+            invoke(phone, "setAllowedNetworkTypesForReason",
+                    new Object[]{subId, reason, types},
+                    new Object[]{subId, reason, types, CALLING_PACKAGE, null});
+            return true;
+        } catch (NoSuchMethodException e) {
+            reflectionFailure = e;
+        } catch (Exception e) {
+            if (!(e.getCause() instanceof NoSuchMethodException)) {
+                throw e;
+            }
+            reflectionFailure = e;
+        }
+        if (slot < 0) {
+            throw reflectionFailure;
+        }
+        String output = run(CMD, "phone", "set-allowed-network-types-for-users",
+                "-s", String.valueOf(slot), Long.toBinaryString(types));
+        if (output.contains("completed")) {
+            return true;
+        }
+        throw new IllegalStateException("the phone service refused the change "
+                + "(reflection: " + reflectionFailure.getMessage() + "; cmd phone: " + output + ")");
+    }
+
+    private static String run(String... argv) throws Exception {
+        Process process = new ProcessBuilder(argv).redirectErrorStream(true).start();
+        StringBuilder out = new StringBuilder();
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (out.length() > 0) {
+                    out.append(' ');
+                }
+                out.append(line.trim());
+            }
+        }
+        if (!process.waitFor(SHELL_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+            process.destroy();
+            return "timed out";
+        }
+        String text = out.toString().trim();
+        return process.exitValue() == 0 ? text : "exit " + process.exitValue() + " " + text;
     }
 }

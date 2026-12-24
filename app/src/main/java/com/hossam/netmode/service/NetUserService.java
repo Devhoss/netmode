@@ -67,9 +67,9 @@ public class NetUserService extends INetService.Stub {
     }
 
     @Override
-    public boolean setAllowedNetworkTypes(int subId, int reason, long types) throws RemoteException {
+    public boolean setAllowedNetworkTypes(int subId, int slot, int reason, long types) throws RemoteException {
         try {
-            boolean ok = ReflectiveTelephony.setAllowedNetworkTypes(subId, reason, types);
+            boolean ok = ReflectiveTelephony.setAllowedNetworkTypes(subId, slot, reason, types);
             lastPath = "platform-phone-service";
             return ok;
         } catch (Throwable reflectiveFailure) {

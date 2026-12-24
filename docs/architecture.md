@@ -32,7 +32,7 @@ flowchart TD
 | `NetModes` | Bitmask algebra and labels | 4G = current minus NR, 5G = current plus NR; no device constants |
 | `ShizukuController` | Shizuku binder lifecycle, authorization, UserService binding | Injects no permissions, runs no commands |
 | `NetUserService` | Three AIDL methods: read mask, write mask, service info | Narrow by design, see security audit |
-| `ReflectiveTelephony` | Platform phone-service call with explicit `subId` | Tolerates 3-arg and 5-arg OEM AIDL shapes |
+| `ReflectiveTelephony` | Platform phone-service call with explicit `subId`, shell-command fallback | Tolerates 3-arg and 5-arg OEM AIDL shapes; on Android 17 hidden-API enforcement blocks the reflective write, so it falls back to `cmd phone set-allowed-network-types-for-users -s <slot> <bitmask>` (see `docs/android-17-write-path.md`) |
 
 ## Bitmask policy
 

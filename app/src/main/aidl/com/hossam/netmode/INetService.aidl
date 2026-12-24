@@ -7,7 +7,7 @@ interface INetService {
 
     long getAllowedNetworkTypes(int subId, int reason) = 1;
 
-    boolean setAllowedNetworkTypes(int subId, int reason, long types) = 2;
+    boolean setAllowedNetworkTypes(int subId, int slot, int reason, long types) = 2;
 
     String getServiceInfo() = 3;
 }

@@ -174,9 +174,11 @@ public final class NetworkModeManager {
             return ApplyResult.failed(subId, before, target, before,
                     "backend not bound — " + backend.state());
         }
+        Subscriptions.Sim sim = subscriptions.byId(subId);
         boolean accepted;
         try {
-            accepted = service.setAllowedNetworkTypes(subId, NetModes.REASON_USER, target);
+            accepted = service.setAllowedNetworkTypes(subId, sim == null ? -1 : sim.slot,
+                    NetModes.REASON_USER, target);
         } catch (SecurityException e) {
             return ApplyResult.failed(subId, before, target, before,
                     "shell lacks MODIFY_PHONE_STATE on this build");

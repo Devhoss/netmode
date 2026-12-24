@@ -33,8 +33,16 @@ public final class BridgeHelperClient {
         return Long.parseLong(call("READ " + subId));
     }
 
-    public boolean write(int subId, long mask) throws Exception {
-        return "1".equals(call("WRITE " + subId + " " + mask));
+    public boolean write(int subId, int slot, long mask) throws Exception {
+        try {
+            return "1".equals(call("WRITE " + subId + " " + mask + " " + slot));
+        } catch (IllegalStateException e) {
+            if (String.valueOf(e.getMessage()).startsWith("usage WRITE")) {
+                throw new IllegalStateException(
+                        "the helper is from an earlier NetMode build — reconnect the bridge");
+            }
+            throw e;
+        }
     }
 
     public String info() throws Exception {

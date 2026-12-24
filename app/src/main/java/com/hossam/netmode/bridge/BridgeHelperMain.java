@@ -122,12 +122,13 @@ public final class BridgeHelperMain {
                     return "OK " + mask;
                 }
                 case "WRITE": {
-                    if (parts.length != 5) {
-                        return "ERR usage WRITE <subId> <mask>";
+                    if (parts.length != 5 && parts.length != 6) {
+                        return "ERR usage WRITE <subId> <mask> [<slot>]";
                     }
                     int subId = parseSubId(parts[3]);
                     long mask = parseMask(parts[4]);
-                    boolean ok = ReflectiveTelephony.setAllowedNetworkTypes(subId, 0, mask);
+                    int slot = parts.length == 6 ? parseSlot(parts[5]) : -1;
+                    boolean ok = ReflectiveTelephony.setAllowedNetworkTypes(subId, slot, 0, mask);
                     return "OK " + (ok ? 1 : 0);
                 }
                 case "INFO":
@@ -168,6 +169,19 @@ public final class BridgeHelperMain {
             throw new IllegalArgumentException("invalid subId " + subId);
         }
         return subId;
+    }
+
+    private static int parseSlot(String raw) {
+        int slot;
+        try {
+            slot = Integer.parseInt(raw);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("slot is not a number");
+        }
+        if (slot < 0 || slot > 3) {
+            throw new IllegalArgumentException("invalid slot " + slot);
+        }
+        return slot;
     }
 
     private static long parseMask(String raw) {

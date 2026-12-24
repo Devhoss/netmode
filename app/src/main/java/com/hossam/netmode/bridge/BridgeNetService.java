@@ -31,9 +31,9 @@ public final class BridgeNetService extends INetService.Stub {
     }
 
     @Override
-    public boolean setAllowedNetworkTypes(int subId, int reason, long types) throws RemoteException {
+    public boolean setAllowedNetworkTypes(int subId, int slot, int reason, long types) throws RemoteException {
         try {
-            return client.write(subId, types);
+            return client.write(subId, slot, types);
         } catch (SecurityException e) {
             throw new SecurityException(String.valueOf(e.getMessage()));
         } catch (Exception e) {
