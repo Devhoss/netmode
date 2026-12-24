@@ -34,6 +34,7 @@ public final class NativeBridgeBackend implements NetBackend {
     private static final String K_TOKEN = "handoff_token";
     private static final String K_CONNECT_PORT = "connect_port";
     private static final String K_PAIRED = "paired";
+    private static final String STALE_HELPER = "helper is from an earlier build";
     private static final long PROBE_CACHE_MS = 2000;
 
     private final Context context;
@@ -119,6 +120,9 @@ public final class NativeBridgeBackend implements NetBackend {
         refreshReachability();
         if (reachable) {
             return "Native bridge: ready (uid 2000, channel " + port + ")";
+        }
+        if (STALE_HELPER.equals(lastError)) {
+            return "Native bridge: helper is from an earlier build — reconnect";
         }
         return "Native bridge: paired, helper not answering" + (lastError != null ? " [" + lastError + "]" : "");
     }
@@ -271,7 +275,13 @@ public final class NativeBridgeBackend implements NetBackend {
         lastProbeMs = now;
         try {
             BridgeHelperClient client = new BridgeHelperClient(Integer.parseInt(port), token);
-            client.info();
+            String info = client.info();
+            if (!info.contains("api=" + BridgeProtocol.API)) {
+                service = null;
+                reachable = false;
+                lastError = STALE_HELPER;
+                return;
+            }
             service = new BridgeNetService(client);
             reachable = true;
             lastError = null;

@@ -58,9 +58,14 @@ the phone service refused the change (reflection: setAllowedNetworkTypesForReaso
 cmd phone: set-allowed-network-types-for-users: No valid NETWORK_TYPES_BITMASK)
 ```
 
-A helper left over from an earlier build answers the new write with `ERR usage WRITE …`, which the
-app reports as "the helper is from an earlier NetMode build — reconnect the bridge" instead of a
-generic failure.
+## A helper left over from an earlier build
+
+The write request grew a field, so a helper process still running from an earlier APK cannot parse
+it. Rather than let that surface as a confusing failure after an in-place update, the helper now
+reports a protocol level in `INFO` (`api=2`) and the app refuses a helper whose level it does not
+recognise: the home screen shows the orange "Reconnect needed" card, and Reconnect starts a helper
+from the installed build. The write path also maps the raw `ERR usage WRITE` reply to the same
+advice, in case an older helper is reached before the probe notices.
 
 ## Verified
 

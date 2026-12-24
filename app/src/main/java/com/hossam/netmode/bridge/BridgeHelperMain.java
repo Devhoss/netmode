@@ -134,6 +134,7 @@ public final class BridgeHelperMain {
                 case "INFO":
                     return "OK uid=" + android.os.Process.myUid()
                             + " pid=" + android.os.Process.myPid()
+                            + " api=" + BridgeProtocol.API
                             + " path=platform-phone-service"
                             + " lastError=" + lastError;
                 case "PING":

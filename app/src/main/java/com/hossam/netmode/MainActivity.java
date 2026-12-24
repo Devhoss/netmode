@@ -557,9 +557,9 @@ public class MainActivity extends Activity implements ShizukuController.Listener
             return "NetMode can only switch network modes on a phone with a mobile connection.";
         }
         if (paired) {
-            return "NetMode's helper is not running. That happens after a restart, when Developer options "
-                    + "is turned off, or after the helper was stopped. Turn Wireless debugging on in "
-                    + "Developer options, then tap Reconnect.";
+            return "NetMode needs a fresh helper connection. That happens after a restart, when "
+                    + "Developer options is turned off, after NetMode was updated, or after the helper "
+                    + "was stopped. Turn Wireless debugging on in Developer options, then tap Reconnect.";
         }
         if (extra != null && !extra.isEmpty()) {
             return "NetMode needs one quick setup before it can change your network mode. (" + extra + ")";
