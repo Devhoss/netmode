@@ -241,7 +241,7 @@ public class MainActivity extends Activity implements ShizukuController.Listener
             return;
         }
         StringBuilder key = new StringBuilder();
-        key.append(probe == null ? "-" : probe.status + ":" + probe.detail)
+        key.append(probe == null ? "null" : probe.status + ":" + probe.detail)
                 .append('|').append(mask).append('|').append(registered).append('|').append(targetSubId)
                 .append('|').append(busy).append('|').append(pendingNr).append('|').append(message)
                 .append('|').append(messageIsError).append('|').append(explainOpen).append('|').append(bindTries)
@@ -268,7 +268,7 @@ public class MainActivity extends Activity implements ShizukuController.Listener
             content.addView(Ui.gap(this, 14));
             content.addView(simCard());
         }
-        if (!ready()) {
+        if (probe != null && !ready()) {
             content.addView(Ui.gap(this, 14));
             content.addView(setupCard());
         }
@@ -284,7 +284,9 @@ public class MainActivity extends Activity implements ShizukuController.Listener
         row.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView chip;
-        if (busy) {
+        if (probe == null) {
+            chip = chip("Checking…", palette.primaryContainer, palette.onPrimaryContainer);
+        } else if (busy) {
             chip = chip("Switching\u2026", palette.primaryContainer, palette.onPrimaryContainer);
         } else if (ready()) {
             chip = chip("Connected", palette.successContainer, palette.onSuccessContainer);
@@ -365,6 +367,9 @@ public class MainActivity extends Activity implements ShizukuController.Listener
     }
 
     private String modeDescription() {
+        if (probe == null) {
+            return "Checking the phone's current setting\u2026";
+        }
         if (mask == null) {
             return ready() ? "Reading the phone's current setting\u2026"
                     : "NetMode needs a one-time setup before it can switch modes.";
@@ -538,7 +543,7 @@ public class MainActivity extends Activity implements ShizukuController.Listener
             return "No SIM card found";
         }
         if (paired) {
-            return "Wireless debugging is off";
+            return "Reconnect needed";
         }
         return "Finish setup";
     }
@@ -552,9 +557,9 @@ public class MainActivity extends Activity implements ShizukuController.Listener
             return "NetMode can only switch network modes on a phone with a mobile connection.";
         }
         if (paired) {
-            return "NetMode can only switch modes while Wireless debugging is on. Android turns it off "
-                    + "when the phone restarts, and it can be switched off at any time. Turn it back on "
-                    + "in Developer options, then tap Reconnect.";
+            return "NetMode's helper is not running. That happens after a restart, when Developer options "
+                    + "is turned off, or after the helper was stopped. Turn Wireless debugging on in "
+                    + "Developer options, then tap Reconnect.";
         }
         if (extra != null && !extra.isEmpty()) {
             return "NetMode needs one quick setup before it can change your network mode. (" + extra + ")";
