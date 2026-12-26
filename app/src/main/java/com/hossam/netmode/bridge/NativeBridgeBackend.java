@@ -211,7 +211,7 @@ public final class NativeBridgeBackend implements NetBackend {
     private String launch(BridgeAdb adb, int channelPort) throws Exception {
         String command = "CLASSPATH=" + context.getPackageCodePath()
                 + " setsid app_process /system/bin " + BridgeHelperMain.class.getName() + " " + channelPort
-                + " 2>/dev/null & sleep 3";
+                + " < /dev/null 2>/dev/null & sleep 3";
         AdbStream stream = adb.openStream("shell:" + command);
         try {
             java.io.BufferedReader reader = new java.io.BufferedReader(

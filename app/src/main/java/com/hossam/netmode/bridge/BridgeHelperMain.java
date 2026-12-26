@@ -49,10 +49,27 @@ public final class BridgeHelperMain {
             startIdleWatchdog();
             System.out.println("READY " + server.getLocalPort() + " " + token);
             System.out.flush();
+            detachStdio();
             serve(server, token);
         } catch (Throwable t) {
             System.out.println("HELPER_ERROR " + t);
             System.out.flush();
+        }
+    }
+
+    /**
+     * Drops the pipe back to the adb shell once the handshake is done, so the helper no longer depends
+     * on the session that started it (a dying adbd closes that pipe).
+     */
+    private static void detachStdio() {
+        try {
+            java.io.PrintStream sink = new java.io.PrintStream(new java.io.FileOutputStream("/dev/null"));
+            System.setOut(sink);
+            System.setErr(sink);
+            new java.io.FileOutputStream(java.io.FileDescriptor.out).close();
+            new java.io.FileOutputStream(java.io.FileDescriptor.err).close();
+        } catch (Throwable ignored) {
+            // the helper still serves requests with its original stream
         }
     }
 

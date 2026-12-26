@@ -228,6 +228,13 @@ session were killed when the app dropped that session, despite `setsid` and deta
 with `&` (so the shell exits before adbd tears the session down) fixed it: the helper then survived the disconnect,
 Wi-Fi off, Wireless debugging off and app death.
 
+**Finding 2b — one OEM still kills it when Wireless debugging goes off.** On a OnePlus 12 (OxygenOS 16 /
+Android 17) the helper dies as soon as Wireless debugging is switched off, so the phone needs it left on, unlike
+the A53. The helper now also detaches its stdio from the adb shell right after the READY handshake (closing fds 1
+and 2 and pointing `System.out`/`System.err` at `/dev/null`, with stdin already on `/dev/null`), which removes the
+last shared resource with the adbd session. Whether that is enough on OxygenOS is unconfirmed; the diagnostics
+`service: uid=… pid=…` line tells whether the process is alive or gone the next time it happens.
+
 **Finding 3 — reboot recovery cannot be silent.** `adb_wifi_enabled` came back as `0` after a reboot, so after a
 restart there is no endpoint to relaunch the helper from. Reconnect after the user re-enables it needs **no
 re-pairing** (the key persists). Silent recovery would need a one-time `WRITE_SECURE_SETTINGS` grant plus

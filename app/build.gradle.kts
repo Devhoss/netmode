@@ -20,8 +20,8 @@ android {
         applicationId = "com.hossam.netmode"
         minSdk = 33
         targetSdk = 36
-        versionCode = 12
-        versionName = "0.4.5"
+        versionCode = 13
+        versionName = "0.4.6"
         ndk {
             abiFilters += "arm64-v8a"
         }
@@ -35,7 +35,8 @@ android {
     signingConfigs {
         if (keystoreProperties.isNotEmpty()) {
             create("release") {
-                storeFile = rootProject.file("keystore/" + keystoreProperties.getProperty("storeFile"))
+                val store = keystoreProperties.getProperty("storeFile")
+                storeFile = File(store).takeIf { it.isAbsolute } ?: rootProject.file("keystore/" + store)
                 storePassword = keystoreProperties.getProperty("storePassword")
                 keyAlias = keystoreProperties.getProperty("keyAlias")
                 keyPassword = keystoreProperties.getProperty("keyPassword")
