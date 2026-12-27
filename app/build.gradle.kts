@@ -20,8 +20,8 @@ android {
         applicationId = "com.hossam.netmode"
         minSdk = 33
         targetSdk = 36
-        versionCode = 14
-        versionName = "0.4.7"
+        versionCode = 15
+        versionName = "0.4.8"
         ndk {
             abiFilters += "arm64-v8a"
         }

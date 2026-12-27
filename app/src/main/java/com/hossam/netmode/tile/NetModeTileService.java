@@ -12,6 +12,7 @@ import android.widget.Toast;
 
 import com.hossam.netmode.MainActivity;
 import com.hossam.netmode.R;
+import com.hossam.netmode.bridge.BridgePortDiscovery;
 import com.hossam.netmode.net.ApplyResult;
 import com.hossam.netmode.net.BackendProbe;
 import com.hossam.netmode.net.NetModes;
@@ -41,6 +42,8 @@ public class NetModeTileService extends TileService {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ShizukuController.Listener shizukuListener = this::refresh;
     private volatile boolean busy;
+    private BridgePortDiscovery watch;
+    private volatile boolean reconnecting;
 
     @Override
     public void onStartListening() {
@@ -48,11 +51,58 @@ public class NetModeTileService extends TileService {
         ShizukuController.get().addListener(shizukuListener);
         Backends.get(this).bindAll();
         refresh();
+        watchForHelper();
     }
 
     @Override
     public void onStopListening() {
         ShizukuController.get().removeListener(shizukuListener);
+        stopWatching();
+    }
+
+    /**
+     * Wireless debugging is on but the helper process is gone (ColorOS and friends kill it when it is
+     * switched off): adbd advertises its port, so start a fresh helper without sending the user to the
+     * app. Nothing here ever turns Wireless debugging on.
+     */
+    private void watchForHelper() {
+        if (watch != null || !Backends.get(this).nativeBridge().hasPermission()) {
+            return;
+        }
+        watch = new BridgePortDiscovery(this, (type, host, port, ours) -> {
+            if (ours && type.contains("connect")) {
+                IO.execute(() -> reconnectIfDown(port));
+            }
+        });
+        watch.start();
+    }
+
+    private void stopWatching() {
+        if (watch == null) {
+            return;
+        }
+        watch.stop();
+        watch = null;
+    }
+
+    private void reconnectIfDown(int port) {
+        if (busy || reconnecting) {
+            return;
+        }
+        Backends backends = Backends.get(this);
+        if (backends.nativeBridge().service() != null) {
+            return;
+        }
+        reconnecting = true;
+        try {
+            backends.nativeBridge().setConnectPort(String.valueOf(port));
+            backends.nativeBridge().startHelper(port);
+        } catch (Exception ignored) {
+            // the tile stays in its setup state and a tap still opens the app
+        } finally {
+            reconnecting = false;
+        }
+        refresh();
     }
 
     @Override
