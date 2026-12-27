@@ -16,6 +16,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import com.hossam.netmode.bridge.BridgePortDiscovery;
 import com.hossam.netmode.capability.CapabilityDetector;
 import com.hossam.netmode.net.ApplyResult;
 import com.hossam.netmode.net.BackendProbe;
@@ -68,6 +69,8 @@ public class MainActivity extends Activity implements ShizukuController.Listener
     private boolean resumed;
     private boolean explainOpen;
     private int bindTries;
+    private BridgePortDiscovery reconnectWatch;
+    private boolean reconnecting;
 
     private final Runnable tick = () -> {
         if (resumed) {
@@ -130,7 +133,52 @@ public class MainActivity extends Activity implements ShizukuController.Listener
     protected void onPause() {
         resumed = false;
         main.removeCallbacks(tick);
+        stopReconnectWatch();
         super.onPause();
+    }
+
+    /**
+     * Wireless debugging was on in the past, so the phone already trusts this key: while the helper is
+     * missing, listen for adbd's advertised port and start a new helper without making the user tap
+     * Reconnect. It never turns Wireless debugging on — the port only appears once the user does.
+     */
+    private void watchForReconnect() {
+        if (reconnectWatch != null) {
+            return;
+        }
+        reconnectWatch = new BridgePortDiscovery(this, (type, host, port, ours) -> {
+            if (ours && type.contains("connect")) {
+                reconnect(port);
+            }
+        });
+        reconnectWatch.start();
+    }
+
+    private void stopReconnectWatch() {
+        if (reconnectWatch == null) {
+            return;
+        }
+        reconnectWatch.stop();
+        reconnectWatch = null;
+    }
+
+    private void reconnect(int port) {
+        if (reconnecting) {
+            return;
+        }
+        reconnecting = true;
+        io.execute(() -> {
+            try {
+                backends.nativeBridge().setConnectPort(String.valueOf(port));
+                backends.nativeBridge().startHelper(port);
+            } catch (Exception ignored) {
+                // the next advertised port, or a manual Reconnect, tries again
+            }
+            main.post(() -> {
+                reconnecting = false;
+                refresh();
+            });
+        });
     }
 
     @Override
@@ -179,6 +227,11 @@ public class MainActivity extends Activity implements ShizukuController.Listener
                 sims = list;
                 targetSubId = subId;
                 render();
+                if (!finalProbe.ready() && backends.nativeBridge().hasPermission()) {
+                    watchForReconnect();
+                } else {
+                    stopReconnectWatch();
+                }
                 main.removeCallbacks(tick);
                 main.postDelayed(tick, REFRESH_MS);
             });

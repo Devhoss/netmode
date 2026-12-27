@@ -233,7 +233,12 @@ Android 17) the helper dies as soon as Wireless debugging is switched off, so th
 the A53. The helper now also detaches its stdio from the adb shell right after the READY handshake (closing fds 1
 and 2 and pointing `System.out`/`System.err` at `/dev/null`, with stdin already on `/dev/null`), which removes the
 last shared resource with the adbd session. Whether that is enough on OxygenOS is unconfirmed; the diagnostics
-`service: uid=… pid=…` line tells whether the process is alive or gone the next time it happens.
+`service: uid=… pid=…` line tells whether the process is alive or gone the next time it happens. It does not: the OnePlus 12 diagnostics after switching Wireless debugging off read
+`helper not answering [ConnectException]`, i.e. the process is gone, so ColorOS sweeps adb-spawned
+processes when adbd stops. Since the app cannot prevent an OS kill, it instead listens for adbd's
+advertised port (mDNS, as the setup screen already did) while the helper is missing and starts a new one
+by itself as soon as the user turns Wireless debugging back on — no Reconnect tap, and still no
+turning Wireless debugging on behind the user's back.
 
 **Finding 3 — reboot recovery cannot be silent.** `adb_wifi_enabled` came back as `0` after a reboot, so after a
 restart there is no endpoint to relaunch the helper from. Reconnect after the user re-enables it needs **no
