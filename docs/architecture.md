@@ -23,8 +23,11 @@ flowchart TD
 
 | Component | Responsibility | Notes |
 |---|---|---|
-| `NetModeTileService` | QS tile: render real state, one-tap toggle | Tappable in setup states so a tap can open the app instead of doing nothing |
-| `MainActivity` | Diagnostics, per-SIM targeting, manual switching, baseline tools, report copy | Plain views; no AndroidX |
+| `NetModeTileService` | QS tile: render real state, one-tap toggle | Tappable in setup states: opens the manual Settings guide when a helper is unavailable, or the app with the setup reason when no SIM/telephony is available |
+| `MainActivity` | Diagnostics, per-SIM targeting, manual switching, baseline tools, report copy | Plain views; no AndroidX; starts the keep-ready service when automatic reconnect is on |
+| `ManualModeActivity` | OEM-aware step-by-step Settings instructions and Settings shortcut | Works without Wi-Fi, root or a helper; never attempts UI automation |
+| `BridgeKeeperService` | Low-priority `specialUse` foreground service; watches helper liveness while keep-ready is on | Relaunches the helper when `adbd` advertises a connect port; never enables Wireless debugging; stopped by explicit Stop/Forget |
+| `BridgeBootReceiver` | Restarts `BridgeKeeperService` on `BOOT_COMPLETED` / `MY_PACKAGE_REPLACED` | Only when keep-ready is on; does not start a helper by itself |
 | `NetworkModeManager` | Read → decide → write → verify; baseline capture/restore | The only place that writes |
 | `BackendProbe` | Ordered capability test: telephony → SIM → Shizuku running → authorized → bound → privileged read | Guidance appears only if step 6 fails with a permission error |
 | `Subscriptions` | Live `SubscriptionInfo` inventory incl. slot, carrier, mcc/mnc | Never cached; drives SIM identity |
@@ -59,7 +62,7 @@ mask exists in the code; the phone's own value is the input.
 | Probe READY, NR allowed | ACTIVE, 4-bar icon, label "5G auto", subtitle = SIM | toggle to 4G |
 | Probe READY, NR absent | INACTIVE, bars+× icon, label "4G", subtitle = SIM | toggle to 5G |
 | Busy | "Switching…" | ignored (single-flight guard) |
-| Shizuku down / unauthorized / binding / shell refused / read failure | INACTIVE, alert icon, label "NetMode: <reason>" | opens the app with the exact reason |
+| Helper unavailable or another probe/read failure | INACTIVE, alert icon, label "Manual switch", subtitle "Tap for phone Settings" | opens `ManualModeActivity` with the exact reason and OEM steps |
 | No telephony / no active SIM | UNAVAILABLE, alert icon | — (nothing actionable) |
 
 Binding is waited on for up to 2.5 s inside `onClick`/`refresh` so the first tap after a cold start switches
@@ -88,19 +91,28 @@ Android publishes **no** broadcast for "allowed network types changed". Conseque
 | Write accepted, readback differs | `NOT APPLIED — service accepted, modem read back …`, tile stays truthful |
 | SIM removed / replaced | Baseline identity mismatch → restore refused, re-capture offered |
 | No active subscription | Probe stops at `NO_SUBSCRIPTION`; tile shows no-SIM |
+| Helper unavailable (no Wi-Fi / Wireless debugging off / OEM kill) | Tile, app and notification state it plainly; `ManualModeActivity` opens OEM Settings steps; keep-ready service waits for Wireless debugging to return when auto reconnect is on |
 
 ## Threading
 
 All privileged work runs on a single background executor (one in the app process for the activity, one static
-executor in the tile service). UI/tile updates are posted to the main looper. No polling; every read is
-event-driven (shade open, tap, Shizuku lifecycle, manual refresh).
+executor in the tile service). UI/tile updates are posted to the main looper. UI reads are event-driven (shade
+open, tap, Shizuku lifecycle, manual refresh). The only background polling is `BridgeKeeperService`: while the
+user has keep-ready enabled it checks helper liveness every 60 s when alive and every 30 s when missing (plus a
+default-network callback and connect-only mDNS discovery), so it can relaunch the helper when a port appears.
+An explicit Stop/Forget sets keep-ready off, stops the service and removes the notification.
 
 ## Deliberate non-goals
 
 * No OEM adapters: none is justified by evidence so far. Samsung's quirk (stale `preferred_network_mode`
   setting) is handled by never reading that setting, not by an adapter class.
-* No root path, no `cmd phone` shell strings, no `settings put` writes (measured cosmetic on One UI 8).
-* No background service, no boot receiver, no auto-switching on boot.
+* No root path, no arbitrary shell, no `settings put` writes (measured cosmetic on One UI 8). The only process
+  execs are the fixed Android 17 write fallback (`cmd phone set-allowed-network-types-for-users`) and the fixed
+  package-presence lease (`/system/bin/pm list packages <package>`); see `docs/security-audit.md`.
+* No auto-switching on boot or network change. The only background component is the user-enabled keep-ready
+  foreground service (`BridgeKeeperService`), restarted by `BridgeBootReceiver` after boot/update. It never
+  enables Wireless debugging and never writes a network mode: it only relaunches the helper when `adbd`
+  advertises a connect port. Explicit Stop/Forget disables it until the next user-driven Connect.
 
 ---
 
@@ -121,6 +133,30 @@ readback-verification loop are identical whichever one serves a request. `Backen
 one and the diagnostics block prints it (`backend : native · …`).
 
 The native path in one line: pair once over Wireless debugging → the app launches `BridgeHelperMain` as
-shell through its own ADB session → the helper serves READ, WRITE, INFO (and STOP) on a loopback socket
+shell through its own ADB session → the helper serves READ, WRITE, INFO, PING and STOP on a loopback socket
 authenticated with a helper-minted token and a per-connection HMAC nonce. Details, measurements and
 limitations: `docs/integration-report.md`, `docs/security-report.md`, `docs/licensing-report.md`.
+
+## 0.4.9 — no-root hardening and manual fallback
+
+* **Helper lifetime is a package-presence lease, not an idle timeout.** The launch command passes the package
+  name (validated `[A-Za-z0-9._]+`); once every 5 minutes the helper runs the fixed command
+  `/system/bin/pm list packages <package>` (no shell, no arbitrary arguments). A definitive "absent" increments
+  a miss counter; two misses exit the helper (typically 5–10 minutes after uninstall while the device is awake;
+  device sleep can delay the check). A failed query is ignored, so a broken check never kills a working helper.
+  `BridgeProtocol.API` is 3; stale lower-API helpers are stopped before relaunch.
+* **Keep-ready foreground service.** `BridgeKeeperService` uses `FOREGROUND_SERVICE_SPECIAL_USE` with a
+  low-importance ongoing notification (`bridge_keeper`). While `keep_ready` is on, it detects a missing helper
+  and relaunches it when mDNS or a network change reveals `adbd`'s connect port. It never writes debugging
+  settings or enables Wireless debugging.
+* **Boot/update recovery.** `BridgeBootReceiver` restarts the keep-ready service on `BOOT_COMPLETED` and
+  `MY_PACKAGE_REPLACED` when `keep_ready` is on. After a reboot the helper still has to wait for the user to
+  turn Wireless debugging on; no new pairing is needed.
+* **Explicit Stop/Forget.** *Stop helper and automatic reconnect* sets `keep_ready=false` under the backend
+  lock, sends STOP, stops the service and removes the notification; background relaunch is refused until the
+  next successful user-driven Connect in `SetupActivity`. Forget does the same, then wipes the pairing/key.
+* **Manual fallback.** `ManualModeActivity` gives Samsung / OnePlus / generic Settings paths, opens phone
+  Settings without automation, reports Wi-Fi and automatic-reconnect state, and is reachable from the tile,
+  the app warning card, setup and Advanced. Nothing claims to read or verify a manual change.
+* **Verification:** see `docs/a53-acceptance-0.4.9.md` (A53 / Android 16 results; OnePlus 12 remains
+  hardware-unverified).

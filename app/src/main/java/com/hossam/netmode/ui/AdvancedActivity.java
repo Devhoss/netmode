@@ -10,7 +10,6 @@ import android.graphics.Typeface;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.View;
 import android.view.ViewGroup;
@@ -19,6 +18,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.hossam.netmode.bridge.BridgeKeeperService;
 import com.hossam.netmode.capability.CapabilityDetector;
 import com.hossam.netmode.diag.DiagnosticsReport;
 import com.hossam.netmode.net.ApplyResult;
@@ -121,11 +121,11 @@ public class AdvancedActivity extends Activity {
         LinearLayout card = Ui.card(this, palette);
         card.addView(Ui.text(this, "CONNECTION", 11f, palette.onSurfaceVariant, true));
         card.addView(Ui.gap(this, 10));
-        card.addView(Ui.textButton(this, palette, "Stop the NetMode helper", this::stopHelper));
+        card.addView(Ui.textButton(this, palette, "Stop helper and automatic reconnect", this::stopHelper));
         card.addView(Ui.textButton(this, palette, "Allow NetMode in Shizuku", this::authorize));
         card.addView(Ui.textButton(this, palette, "Forget pairing on this phone", this::forget));
-        card.addView(Ui.textButton(this, palette, "Open the phone's network settings",
-                this::openSystemNetworkMode));
+        card.addView(Ui.textButton(this, palette, "Change network mode manually",
+                () -> startActivity(new Intent(this, ManualModeActivity.class))));
         return card;
     }
 
@@ -218,8 +218,9 @@ public class AdvancedActivity extends Activity {
 
     private void stopHelper() {
         io.execute(() -> {
-            backends.nativeBridge().stopHelper();
-            publish("NetMode helper stopped.");
+            backends.nativeBridge().stopAndDisableAuto();
+            BridgeKeeperService.stop(this);
+            publish("NetMode helper stopped. Automatic reconnect is off until you tap Connect again.");
         });
     }
 
@@ -238,20 +239,9 @@ public class AdvancedActivity extends Activity {
                         + "options \u2192 Wireless debugging \u2192 Paired devices as well.",
                 "Forget", () -> io.execute(() -> {
                     backends.nativeBridge().forget();
-                    publish("Pairing forgotten.");
+                    BridgeKeeperService.stop(this);
+                    publish("Pairing forgotten. Automatic reconnect is off.");
                 }));
-    }
-
-    private void openSystemNetworkMode() {
-        try {
-            startActivity(new Intent(Settings.ACTION_NETWORK_OPERATOR_SETTINGS));
-        } catch (Exception e) {
-            try {
-                startActivity(new Intent(Settings.ACTION_WIRELESS_SETTINGS));
-            } catch (Exception again) {
-                toast("Open Settings manually.");
-            }
-        }
     }
 
     private void confirm(String title, String body, String positive, Runnable action) {

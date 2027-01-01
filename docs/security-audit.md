@@ -1,25 +1,43 @@
 # Permission and security audit — NetMode Phase 2/3
 
-Evidence collected from the built APK and sources on 2026-12-23 (debug build, `versionName 0.1-phase1`).
+Evidence originally collected from the built APK and sources on 2026-12-23 (debug build,
+`versionName 0.1-phase1`). **Updated 2026-12-30 for the 0.4.9 build**, which adds the native bridge's
+background bring-up and the keep-ready foreground service.
 
-## 1. Declared permissions (from the built APK)
+## 1. Declared permissions (current 0.4.9 release APK)
 
 ```
-$ aapt2 dump permissions app-debug.apk
+$ aapt2 dump permissions app-release.apk
 package: com.hossam.netmode
 uses-permission: name='android.permission.READ_PHONE_STATE'
 uses-permission: name='moe.shizuku.manager.permission.API_V23'
+uses-permission: name='android.permission.INTERNET'
+uses-permission: name='android.permission.POST_NOTIFICATIONS'
+uses-permission: name='android.permission.ACCESS_NETWORK_STATE'
+uses-permission: name='android.permission.RECEIVE_BOOT_COMPLETED'
+uses-permission: name='android.permission.FOREGROUND_SERVICE'
+uses-permission: name='android.permission.FOREGROUND_SERVICE_SPECIAL_USE'
 ```
 
-That is the complete list. Notably **absent**:
+That is the complete list. The original Phase 2/3 build (0.1-phase1) declared only `READ_PHONE_STATE` and
+`moe.shizuku.manager.permission.API_V23`; the additions are all tied to the native bridge and its recovery:
+
+| Added permission | Why it is declared | Limits in the implementation |
+|---|---|---|
+| `INTERNET` | loopback ADB TLS to the phone's own `adbd` (127.0.0.1) and local mDNS/NSD discovery of its advertised port | No remote host, no HTTP client, no telemetry, no analytics. Android 16 Local Network Protection does not cover loopback. |
+| `POST_NOTIFICATIONS` | pairing-code prompt, bridge status notifications and the ongoing keep-ready notification | Runtime permission; the app still runs if denied, but pairing needs the notification reply and the keep-ready indicator may be hidden. |
+| `ACCESS_NETWORK_STATE` | default-network callback for the keep-ready service and the "not on Wi-Fi" notice in manual mode | Used only for connectivity changes / Wi-Fi transport state; no payload inspection. |
+| `RECEIVE_BOOT_COMPLETED` | `BridgeBootReceiver` restarts `BridgeKeeperService` after boot or in-place update when the user has keep-ready on | It never starts a helper, never changes Wireless debugging and never writes a network mode; it does nothing when keep-ready is off. |
+| `FOREGROUND_SERVICE` + `FOREGROUND_SERVICE_SPECIAL_USE` | low-importance ongoing notification while `BridgeKeeperService` watches helper liveness | The service only relaunches the helper when `adbd` advertises a connect port; it stops on explicit Stop/Forget and never writes settings. |
+
+Notably **absent**:
 
 | Not requested | Why it matters |
 |---|---|
-| `INTERNET` / `ACCESS_NETWORK_STATE` (network sockets) | the app cannot phone home; there is no cloud, account or ads |
-| `RECEIVE_BOOT_COMPLETED` | nothing runs after a reboot |
-| `FOREGROUND_SERVICE` / any bound always-on service | no background execution, no polling |
 | `BIND_ACCESSIBILITY_SERVICE`, `BIND_DEVICE_ADMIN` | no UI automation, no device administration |
-| `WRITE_SECURE_SETTINGS`, `WRITE_APN_SETTINGS`, `MODIFY_PHONE_STATE` | not requested, because a normal app can never be granted them |
+| `WRITE_SECURE_SETTINGS`, `WRITE_APN_SETTINGS`, `MODIFY_PHONE_STATE` | not requested, because a normal app can never be granted them; Wireless debugging is never enabled or written by the app |
+| `READ_EXTERNAL_STORAGE`, `WRITE_EXTERNAL_STORAGE` | removed explicitly (transitive dependencies); no file/media access |
+| Location, contacts, SMS, accounts, `QUERY_ALL_PACKAGES` | never requested; the helper only asks `pm list packages com.hossam.netmode` about its own package for the lease |
 
 `moe.shizuku.manager.permission.API_V23` is the permission Shizuku requires an app to declare in order to be
 authorized by the user. It grants nothing on its own: without an explicit user tap in Shizuku and a running
@@ -37,13 +55,22 @@ String getServiceInfo() = 3;
 ```
 
 The UserService exposes **no** shell execution, no generic binder pass-through, no file access, no package
-manager calls, no `Runtime.exec`/`ProcessBuilder`, no `pm grant`. This is enforced by construction (there is no
-API to reach them) and verified by source scan:
+manager calls, no `Runtime.exec`, no `pm grant`. This is enforced by construction (there is no API to reach
+them). A source scan for process execution now finds exactly two fixed-argument call sites, both narrow and
+documented:
 
 ```
-$ grep -rn -E "Runtime\.getRuntime|ProcessBuilder|exec\(|pm grant|grantRuntimePermission|su |sh -c" app/src/main/java
-(no matches)
+$ grep -rn -E "Runtime\.getRuntime|ProcessBuilder|\.exec\(|pm grant|grantRuntimePermission|su |sh -c" app/src/main/java
+service/ReflectiveTelephony.java:117  ProcessBuilder(argv)  // cmd phone set-allowed-network-types-for-users -s <slot> <binary mask>
+bridge/BridgeHelperMain.java:121       ProcessBuilder("/system/bin/pm", "list", "packages", packageName)
 ```
+
+* `ReflectiveTelephony.run` is the Android 17 write fallback when hidden-API enforcement blocks reflection
+  (`docs/android-17-write-path.md`); the argument vector is fixed (`cmd phone …`), the slot is bounded to
+  `0..3` by the helper and the mask is validated (> 0, ≤ 32 bits).
+* `BridgeHelperMain.isPackageInstalled` is the helper's uninstall lease: fixed `/system/bin/pm list packages
+  <package>` with the package name validated against `[A-Za-z0-9._]+`; no shell, no other arguments, result
+  only used to decide whether this helper should exit. A failed query (`null`) never stops a working helper.
 
 Write path is a single function (`NetworkModeManager.writeAndVerify`) with two inputs only: a subscription id
 that must exist in the live `SubscriptionInfo` list, and a mask.
@@ -62,14 +89,15 @@ that must exist in the live `SubscriptionInfo` list, and a mask.
 
 ## 4. Data handling
 
-Collected and shown (device-local only, never transmitted — there is no internet permission):
+Collected and shown (device-local only, never transmitted; `INTERNET` is used solely for loopback ADB and
+local mDNS discovery of `adbd`, with no remote host or server):
 manufacturer, model, device/hardware name, Android version + API level, build id, security patch, SIM slot count,
 subscription ids, carrier name, mcc/mnc, allowed-network bitmask, registered RAT, baseline timestamp,
-Shizuku state and shell uid.
+Shizuku state, shell uid, native-bridge readiness and the auto-reconnect on/off flag.
 
 Never read or stored: phone number, IMSI, ICCID, IMEI/serial, contacts, SMS, call logs, location, installed-app
-list, account identities. The diagnostic block is copied to the clipboard only when the user taps **Copy
-report**.
+list, account identities. The helper's lease asks the package manager only whether `com.hossam.netmode` itself
+is installed. The diagnostic block is copied to the clipboard only when the user taps **Copy report**.
 
 ## 5. Audit of the Shizuku dependency
 
@@ -91,3 +119,15 @@ report**.
    trusts the installed Shizuku package as the user does.
 4. **Debug builds are debuggable** (`run-as` works), so on-device prefs can be inspected. Release builds must
    ship with `debuggable false` (AGP default) and the release signing config before distribution.
+5. **Keep-ready foreground service and boot receiver (0.4.9).** While `keep_ready` is on, the app runs a
+   low-importance foreground service (`BridgeKeeperService`) that can relaunch the uid-2000 helper when
+   Wireless debugging is enabled, and `BridgeBootReceiver` restarts that service after boot/update. This
+   increases background execution compared with the original audit, but is limited to the user-enabled
+   bridge recovery path: it never enables Wireless debugging, never writes telephony or secure settings, and
+   explicit **Stop helper and automatic reconnect** / **Forget pairing on this phone** sets `keep_ready=false`,
+   stops the helper and service and removes the notification until the next user-driven Connect.
+6. **Helper lifetime (0.4.9).** The helper no longer idles out; it stays alive while `com.hossam.netmode` is
+   installed and exits after two confirmed package-absent lease checks (about 5–10 minutes while awake; device
+   sleep can delay the check). Force-stop still leaves the helper running by design (re-attach without
+   re-pairing); explicit Stop/Forget ends it immediately. A failed lease query is ignored rather than killing
+   a working helper. The security report's Addendum 3 records the measured A53 behaviour.

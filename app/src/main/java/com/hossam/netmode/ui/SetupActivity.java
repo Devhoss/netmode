@@ -18,6 +18,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.hossam.netmode.bridge.BridgeKeeperService;
 import com.hossam.netmode.bridge.BridgePairingNotifications;
 import com.hossam.netmode.bridge.BridgePortDiscovery;
 import com.hossam.netmode.bridge.NativeBridgeBackend;
@@ -151,7 +152,8 @@ public class SetupActivity extends Activity {
         content.addView(Ui.text(this, "Set up NetMode", 26f, palette.onSurface, true));
         content.addView(Ui.gap(this, 4));
         content.addView(Ui.text(this,
-                "Three short steps. You only do this once, and again after a restart.",
+                "Three short steps. You only pair once \u2014 after a restart, turn Wireless debugging "
+                        + "back on and NetMode reconnects by itself.",
                 14f, palette.onSurfaceVariant, false));
         content.addView(Ui.gap(this, 18));
 
@@ -205,6 +207,13 @@ public class SetupActivity extends Activity {
             content.addView(s, Ui.matchWrap());
         }
 
+        if (!done) {
+            content.addView(Ui.gap(this, 8));
+            content.addView(Ui.textButton(this, palette,
+                    "Can't connect now? Change network mode in phone Settings",
+                    this::openManualMode));
+        }
+
         content.addView(Ui.gap(this, 18));
         content.addView(Ui.text(this, "Wireless debugging resets when the phone restarts. NetMode never turns it "
                 + "on for you.", 12.5f, palette.onSurfaceVariant, false));
@@ -212,6 +221,10 @@ public class SetupActivity extends Activity {
         if (paired && !needManualPort) {
             content.addView(Ui.textButton(this, palette, "Enter the connection port manually", this::promptPort));
         }
+    }
+
+    private void openManualMode() {
+        startActivity(new Intent(this, ManualModeActivity.class));
     }
 
     private LinearLayout stepCard(String number, String title, String body, String action, Runnable onClick) {
@@ -384,9 +397,10 @@ public class SetupActivity extends Activity {
                 stopWatch();
                 working = false;
                 needManualPort = true;
-                status = "NetMode could not find the port automatically. Open Settings → Developer options "
-                        + "→ Wireless debugging, read the number after the colon next to "
-                        + "“IP address & Port”, and enter it here.";
+                status = "NetMode could not find the port automatically. Wireless debugging normally needs "
+                        + "Wi-Fi to turn on. Open Settings → Developer options → Wireless debugging, read the "
+                        + "number after the colon next to “IP address & Port” and enter it here, or use the "
+                        + "manual Settings option below.";
                 statusIsError = true;
                 render();
             }
@@ -418,6 +432,8 @@ public class SetupActivity extends Activity {
         paired = bridge.hasPermission();
         status = "NetMode is ready.";
         statusIsError = false;
+        bridge.enableKeepReady();
+        BridgeKeeperService.ensureStarted(this);
         render();
     }
 

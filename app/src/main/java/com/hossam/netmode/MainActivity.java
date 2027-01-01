@@ -16,7 +16,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-import com.hossam.netmode.bridge.BridgePortDiscovery;
+import com.hossam.netmode.bridge.BridgeKeeperService;
 import com.hossam.netmode.capability.CapabilityDetector;
 import com.hossam.netmode.net.ApplyResult;
 import com.hossam.netmode.net.BackendProbe;
@@ -26,6 +26,7 @@ import com.hossam.netmode.net.NetworkModeManager;
 import com.hossam.netmode.shizuku.ShizukuController;
 import com.hossam.netmode.telephony.Subscriptions;
 import com.hossam.netmode.telephony.TelephonyStateReader;
+import com.hossam.netmode.ui.ManualModeActivity;
 import com.hossam.netmode.ui.Palette;
 import com.hossam.netmode.ui.SetupActivity;
 import com.hossam.netmode.ui.Ui;
@@ -69,8 +70,6 @@ public class MainActivity extends Activity implements ShizukuController.Listener
     private boolean resumed;
     private boolean explainOpen;
     private int bindTries;
-    private BridgePortDiscovery reconnectWatch;
-    private boolean reconnecting;
 
     private final Runnable tick = () -> {
         if (resumed) {
@@ -125,6 +124,7 @@ public class MainActivity extends Activity implements ShizukuController.Listener
     protected void onResume() {
         super.onResume();
         resumed = true;
+        BridgeKeeperService.ensureStarted(this);
         backends.bindAll();
         refresh();
     }
@@ -133,52 +133,7 @@ public class MainActivity extends Activity implements ShizukuController.Listener
     protected void onPause() {
         resumed = false;
         main.removeCallbacks(tick);
-        stopReconnectWatch();
         super.onPause();
-    }
-
-    /**
-     * Wireless debugging was on in the past, so the phone already trusts this key: while the helper is
-     * missing, listen for adbd's advertised port and start a new helper without making the user tap
-     * Reconnect. It never turns Wireless debugging on — the port only appears once the user does.
-     */
-    private void watchForReconnect() {
-        if (reconnectWatch != null) {
-            return;
-        }
-        reconnectWatch = new BridgePortDiscovery(this, (type, host, port, ours) -> {
-            if (ours && type.contains("connect")) {
-                reconnect(port);
-            }
-        });
-        reconnectWatch.start();
-    }
-
-    private void stopReconnectWatch() {
-        if (reconnectWatch == null) {
-            return;
-        }
-        reconnectWatch.stop();
-        reconnectWatch = null;
-    }
-
-    private void reconnect(int port) {
-        if (reconnecting) {
-            return;
-        }
-        reconnecting = true;
-        io.execute(() -> {
-            try {
-                backends.nativeBridge().setConnectPort(String.valueOf(port));
-                backends.nativeBridge().startHelper(port);
-            } catch (Exception ignored) {
-                // the next advertised port, or a manual Reconnect, tries again
-            }
-            main.post(() -> {
-                reconnecting = false;
-                refresh();
-            });
-        });
     }
 
     @Override
@@ -227,11 +182,6 @@ public class MainActivity extends Activity implements ShizukuController.Listener
                 sims = list;
                 targetSubId = subId;
                 render();
-                if (!finalProbe.ready() && backends.nativeBridge().hasPermission()) {
-                    watchForReconnect();
-                } else {
-                    stopReconnectWatch();
-                }
                 main.removeCallbacks(tick);
                 main.postDelayed(tick, REFRESH_MS);
             });
@@ -343,6 +293,8 @@ public class MainActivity extends Activity implements ShizukuController.Listener
             chip = chip("Switching\u2026", palette.primaryContainer, palette.onPrimaryContainer);
         } else if (ready()) {
             chip = chip("Connected", palette.successContainer, palette.onSuccessContainer);
+        } else if (backends.nativeBridge().hasPermission()) {
+            chip = chip("Helper offline", palette.warningContainer, palette.onWarningContainer);
         } else {
             chip = chip("Setup needed", palette.warningContainer, palette.onWarningContainer);
         }
@@ -424,8 +376,14 @@ public class MainActivity extends Activity implements ShizukuController.Listener
             return "Checking the phone's current setting\u2026";
         }
         if (mask == null) {
-            return ready() ? "Reading the phone's current setting\u2026"
-                    : "NetMode needs a one-time setup before it can switch modes.";
+            if (ready()) {
+                return "Reading the phone's current setting\u2026";
+            }
+            if (backends.nativeBridge().hasPermission()) {
+                return "The helper is not running. Reconnect when Wireless debugging is available, or "
+                        + "change the mode in phone Settings now.";
+            }
+            return "NetMode needs a one-time setup before it can switch modes.";
         }
         if (NetModes.nrAllowed(mask)) {
             return "5G Auto lets the phone use 5G when it is available and fall back to 4G automatically.";
@@ -549,6 +507,16 @@ public class MainActivity extends Activity implements ShizukuController.Listener
         } else {
             card.addView(amberButton(paired ? "Reconnect" : "Set up",
                     () -> startActivity(new Intent(this, SetupActivity.class))));
+            boolean canManual = probe != null
+                    && probe.status != BackendProbe.Status.NO_TELEPHONY
+                    && probe.status != BackendProbe.Status.NO_SUBSCRIPTION;
+            if (canManual) {
+                card.addView(Ui.gap(this, 4));
+                card.addView(amberTextButton("Change in phone Settings", () ->
+                        startActivity(new Intent(this, ManualModeActivity.class)
+                                .putExtra(ManualModeActivity.EXTRA_REASON,
+                                        probe == null ? "" : probe.detail))));
+            }
         }
 
         if (explainOpen) {
@@ -556,8 +524,9 @@ public class MainActivity extends Activity implements ShizukuController.Listener
             card.addView(Ui.text(this,
                     "Android does not let a normal app change which networks the phone may use. "
                             + "NetMode asks you once to allow a small helper, started through the phone's own "
-                            + "Wireless debugging switch in Developer options. Nothing is sent off the phone, "
-                            + "and the permission ends when you restart the phone.",
+                            + "Wireless debugging switch in Developer options. Nothing is sent off the phone. "
+                            + "A low-priority notification keeps the helper recoverable until you stop it in "
+                            + "Advanced; the helper also exits after NetMode is uninstalled.",
                     13f, palette.onWarningContainer, false));
         }
         card.addView(Ui.gap(this, 8));
@@ -583,6 +552,15 @@ public class MainActivity extends Activity implements ShizukuController.Listener
         return b;
     }
 
+    private View amberTextButton(String label, Runnable onClick) {
+        TextView b = Ui.text(this, label, 14f, palette.onWarningContainer, true);
+        b.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 8));
+        b.setClickable(true);
+        b.setFocusable(true);
+        b.setOnClickListener(v -> onClick.run());
+        return b;
+    }
+
     /** A stale helper port reads as "binding" forever; after two looks it is really disconnected. */
     private boolean connecting() {
         return probe != null && probe.status == BackendProbe.Status.SERVICE_NOT_BOUND && bindTries < 2;
@@ -596,7 +574,7 @@ public class MainActivity extends Activity implements ShizukuController.Listener
             return "No SIM card found";
         }
         if (paired) {
-            return "Reconnect needed";
+            return backends.nativeBridge().keepReady() ? "Helper offline" : "Automatic reconnect is off";
         }
         return "Finish setup";
     }
@@ -609,10 +587,14 @@ public class MainActivity extends Activity implements ShizukuController.Listener
         if (probe != null && probe.status == BackendProbe.Status.NO_TELEPHONY) {
             return "NetMode can only switch network modes on a phone with a mobile connection.";
         }
+        if (paired && !backends.nativeBridge().keepReady()) {
+            return "The helper was stopped, so automatic reconnect is off. Tap Reconnect to start a "
+                    + "fresh helper and turn it back on, or change the mode in phone Settings now.";
+        }
         if (paired) {
-            return "NetMode needs a fresh helper connection. That happens after a restart, when "
-                    + "Developer options is turned off, after NetMode was updated, or after the helper "
-                    + "was stopped. Turn Wireless debugging on in Developer options, then tap Reconnect.";
+            return "The helper is not running. It stops after a restart, and some phones also end it "
+                    + "when Wireless debugging goes off. NetMode reconnects by itself once Wireless "
+                    + "debugging is on; without Wi-Fi, change the mode in phone Settings now.";
         }
         if (extra != null && !extra.isEmpty()) {
             return "NetMode needs one quick setup before it can change your network mode. (" + extra + ")";

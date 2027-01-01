@@ -36,6 +36,11 @@ public final class BridgePortDiscovery {
         browse("_adb-tls-connect._tcp");
     }
 
+    /** The keep-ready service only cares about an already-authorized connect endpoint. */
+    public void startConnectOnly() {
+        browse("_adb-tls-connect._tcp");
+    }
+
     public void stop() {
         for (NsdManager.DiscoveryListener l : active) {
             try {

@@ -1,7 +1,7 @@
 # NetMode — Pairing and Migration Guide
 
-**App:** NetMode 0.2-bridge (the same app, package `com.hossam.netmode`) · **Phone tested on:** Samsung Galaxy A53 5G, Android 16, One UI 8
-**What changed:** this build talks to your phone over **Wireless debugging** instead of using Shizuku.
+**App:** NetMode 0.4.9 (the same app, package `com.hossam.netmode`) · **Phone tested on:** Samsung Galaxy A53 5G, Android 16, One UI 8; OnePlus 12 remains hardware-unverified
+**What changed:** this build talks to your phone over **Wireless debugging** instead of using Shizuku, reconnects by itself when Wireless debugging returns, and gives a manual phone-Settings path when it cannot.
 **Who this is for:** anyone setting it up for the first time, and anyone moving back from it.
 
 You do not need to understand Android internals to follow this. Every step is a tap or a type. The whole
@@ -12,14 +12,16 @@ setup takes about three minutes, and you only do it once per pairing — not onc
 ## 1. The one-minute version
 
 1. Turn on **Developer options** and **Wireless debugging** on your phone.
-2. Tap **Pair device with pairing code**. Your phone shows a six-digit code and a number like
-   `192.168.1.24:37105`.
-3. Type both into NetMode and tap **Pair** — in 0.2-bridge the code is entered from a notification instead,
-   so the Settings dialog can stay open (see §3).
-4. Leave **Wireless debugging** switched on. That is it.
+2. In NetMode's setup screen tap **Pair this phone**, then open **Pair device with pairing code** in
+   Settings. Your phone shows a six-digit code and a number like `192.168.1.24:37105`.
+3. Pull down the NetMode notification, tap **Enter code**, type the six digits shown in Settings and tap
+   **Send**. Keep the Settings dialog open until it finishes (see §5).
+4. Back in NetMode tap **Connect**. Leave **Wireless debugging** switched on while you use the bridge. That is it.
 
 The catch, and it is the only catch: **after every phone restart, Android switches Wireless debugging off.**
-You have to switch it back on yourself each time — see §6.
+Turn it back on yourself and NetMode's keep-ready service reconnects automatically — no new code and no
+Reconnect tap. When you are away from Wi-Fi and cannot turn Wireless debugging on, use **Change in phone
+Settings** for the manual fallback (see §6).
 
 ---
 
@@ -92,38 +94,46 @@ changes every time you open this dialog. That is normal.
 **Keep this dialog open.** It is the only place the code exists. Close it and that code stops working; reopening
 it gives you a new code and a new port.
 
-**3. Enter both values in NetMode.**
+**3. Let NetMode pair through its notification.**
 
-In NetMode Bridge, open the setup screen and fill in:
+In NetMode's setup screen, tap **Pair this phone**. A NetMode notification says it is listening. Keep the
+Settings pairing dialog open. NetMode finds the pairing port automatically and its notification changes to
+**Enter code**. Pull the notification down, tap **Enter code**, type the six digits (`482913` — spaces do not
+matter) and tap **Send**.
 
-- **Code:** the six digits (`482913` — spaces do not matter).
-- **Port:** the pairing port from the dialog (`37105`), not the one from the Wireless debugging screen.
-- **Address:** usually filled in for you. If it is blank, use the IP address from the dialog.
+If the pairing window does not appear automatically, close and reopen it in Settings and tap **Pair this
+phone** again. If the connect port cannot be found after pairing, tap **Enter the connection port manually**
+and type the number after the colon shown next to “IP address & Port” on the main Wireless debugging screen —
+not the pairing port.
 
-Tap **Pair**.
+**4. Watch for the result, then Connect.**
 
-**4. Watch for the result.**
-
-Within a few seconds the status line changes from "Not connected" to connected/paired and the pairing dialog on
-the phone closes itself or shows success. You can now close the dialog.
+Within a few seconds the pairing dialog closes or shows success and the NetMode setup card changes to
+**Paired**. Close the Settings dialog, return to NetMode and tap **Connect**. NetMode is ready.
 
 ---
 
-## 6. The one rule: Wireless debugging stays on while the helper runs
+## 6. The one rule: Wireless debugging is the door — NetMode never opens it for you
 
-NetMode's helper only works while **Wireless debugging** is switched on. When it is off:
+NetMode's helper is started through **Wireless debugging**, and in 0.4.9 a low-priority notification and
+keep-ready service keep it recoverable:
 
-- the bridge cannot connect, and
-- Android also **closes the port** NetMode was using, so nothing survives behind you.
-
-**NetMode cannot switch Wireless debugging on for you, and it will not try.** There is no Android permission
-or API that lets an ordinary app flip that switch — it is a deliberate security boundary, and any app claiming
-otherwise is tricking the phone rather than using a supported path. So:
-
-- Turn it on before you use the bridge.
-- Leave it on while the bridge runs.
-- **Turn it back on after every restart, every system update, and every time you switch Wi-Fi networks or turn
-  airplane mode off and on.** Android turns it off by itself in all of those cases.
+- **NetMode cannot switch Wireless debugging on for you, and it will not try.** There is no Android permission
+  or API that lets an ordinary app flip that switch — it is a deliberate security boundary. NetMode never
+  writes `adb_wifi_enabled` or turns the toggle on.
+- **Turn it on after every restart, every system update, and every time Wi-Fi changes.** Android turns it off
+  by itself in those cases. Once you turn it back on, NetMode's keep-ready service relaunches the helper by
+  itself; you do not need to pair again or tap Reconnect.
+- **While it is on, keep it on** for automatic switching. Turning Wireless debugging off does not kill the
+  helper on the A53, but OxygenOS/ColorOS (OnePlus 12) is known to kill it; in that case NetMode waits and
+  relaunches the helper when you turn Wireless debugging back on.
+- **Away from Wi-Fi, Wireless debugging usually cannot be turned on.** Use the manual fallback: from the home
+  warning card, tile, setup screen or Advanced, tap **Change in phone Settings** (or **Manual switch** on the
+  tile). `ManualModeActivity` shows the Samsung / OnePlus / generic path and opens phone Settings. NetMode
+  cannot read or verify a manually chosen mode, and it says so.
+- **Stop helper and automatic reconnect** in Advanced stops the helper and the keep-ready service and turns
+  off automatic relaunch until your next successful Connect. The helper also exits after NetMode is
+  uninstalled (package-presence lease, typically 5–10 minutes while the phone is awake).
 
 Everything else — the key, the pairing, your settings — is remembered. Only the switch itself is not.
 
@@ -152,21 +162,27 @@ a pairing problem. See §11.
 
 ## 8. How to revoke access completely
 
-Do these in this order. The order matters: the phone's trust is separate from the app's stored key, so
-uninstalling alone leaves the phone still ready to trust NetMode's key if it ever appears again.
+Do these in this order. The order matters: the phone's trust is separate from the app's stored key, and the
+phone's **Paired devices → Forget** alone does not stop a running helper (the helper no longer needs adbd).
+Uninstalling alone leaves the phone still ready to trust NetMode's key if it ever appears again.
 
-**1. Forget the pairing on the phone** — removes the phone's half of the trust, immediately:
+**1. Stop/forget inside NetMode first** — ends privileged control and automatic relaunch immediately. Open
+**NetMode → Advanced & diagnostics** and tap **Stop helper and automatic reconnect** (stops the helper and
+the keep-ready service and turns automatic reconnect off) or **Forget pairing on this phone** (also wipes
+the app's stored ADB key and token). The pairing entry in Settings is still there until step 2.
 
-> **Settings → Developer options → Wireless debugging → Paired devices** → tap **NetMode Bridge** (or the entry
+**2. Forget the pairing on the phone** — removes the phone's half of the trust:
+
+> **Settings → Developer options → Wireless debugging → Paired devices** → tap **NetMode** (or the entry
 > beginning `adb-`) → **Forget** (or the bin/trash icon) → confirm.
 
-**2. Forget the key and token in NetMode** — removes the app's half. In NetMode Bridge open its setup or
-security screen and use **Forget key and token**. The status line goes to "Not connected" and the app no
-longer holds anything that could be presented to the phone.
+**3. Uninstall NetMode.** This wipes the app's private storage. If you skipped step 1, the helper ends itself
+through its package-presence lease after about 5–10 minutes while the phone is awake (sleep can delay it);
+explicit Stop in step 1 is immediate. If you cleared app storage instead of uninstalling, reboot the phone or
+uninstall NetMode to end any helper left behind.
 
-**3. Uninstall NetMode Bridge.** This wipes the app's private storage, including anything left behind by step 2.
-
-**4. Uninstall the helper**, if it is installed separately from NetMode.
+**4. (Old installs only) Uninstall the separate helper app**, if your old setup had one. Current NetMode has
+no separate helper app.
 
 **5. Optional nuclear option** — go to **Settings → Developer options** and tap **Revoke USB debugging
 authorizations**, then **OK**. This drops *every* debugging key the phone trusts, including a PC you use for
@@ -218,12 +234,13 @@ permission and it is not scoped to the bridge.
   server; it is not uploaded anywhere by this app.
 - The trust on the phone **outlives uninstalling NetMode.** That is exactly why §8 removes it explicitly.
 - Anyone who obtains a copy of the key while it is still trusted on the phone can use it without any code,
-  from any device on the same network. If there is any chance that happened, do §8 step 1 immediately — the
-  key on the phone's list is the thing that gives power, and forgetting the entry kills it.
+  from any device on the same network. If there is any chance that happened, do §8 steps 1–2 immediately — stop
+  the helper in NetMode first, then forget the phone's entry, which is the thing that gives the key power.
 
-The trade is deliberate: pairing removes the Shizuku middleman and keeps working as long as you keep the
-switch on, at the cost of holding something that is as sensitive as a password to your phone. Treat "Forget
-key and token" and the phone's **Paired devices** list as the two locks, and use both when you want out.
+The trade is deliberate: pairing removes the Shizuku middleman and keeps working while the helper runs and the
+keep-ready service can reconnect, at the cost of holding something that is as sensitive as a password to your
+phone. Treat **Stop helper and automatic reconnect** / **Forget pairing on this phone** and the phone's
+**Paired devices** list as the locks, and use both when you want out.
 
 ---
 
@@ -234,9 +251,10 @@ key and token" and the phone's **Paired devices** list as the two locks, and use
 | **Code rejected** — "wrong code", "pairing failed", or the dialog closes with an error | The code expired (about two minutes), or the code and the port came from different dialog openings | Close the dialog, reopen **Pair device with pairing code**, and copy the *new* code and the *new* port out of the same dialog. Type the six digits without spaces. Check the phone's clock is correct if it keeps failing. |
 | **Pairing port not found** — "could not connect", "no service", timeout on the pair step | The pairing port changed, or was typed from the wrong screen; or the phone is on a network that blocks device-to-device traffic (guest Wi-Fi, some routers' "client isolation") | Reopen the pairing dialog and re-read the `IP:port` from **it** — never the port on the Wireless debugging screen. Keep the dialog open while pairing. If it still fails, put both devices on the same normal Wi-Fi network and retry; avoid guest SSIDs. |
 | **adbd refused connection** — pairing worked, but the status line says refused/unauthorised | The phone's debugging service is not accepting on that port, usually because Wireless debugging was switched off, the Wi-Fi changed, or the port rotated | Confirm **Wireless debugging** is on and re-read the current port from the main screen. Toggle Wireless debugging off and on to get a fresh port, then reconnect in NetMode. If the phone shows an "Allow debugging?" prompt, accept it. |
-| **Helper not running** — toggle stays grey, or status shows "helper not running" | NetMode's helper process is not up: it was never started, it was killed in the background by battery optimisation, or the app was force-stopped | Start the bridge from inside NetMode and leave the app in the foreground for the first connection. Then in **Settings → Apps → NetMode Bridge → Battery**, set it to **Unrestricted** (One UI's "Put app to sleep" must not include it). Reopen the app and toggle again. |
-| **Toggle reverts after reboot** — works until restart, then off and will not come back by itself | Expected Android behaviour: Wireless debugging is switched off on every boot, and the port changes with it | This is not a bug. After each restart: **Settings → Developer options → Wireless debugging** → on, then reconnect in NetMode. NetMode cannot do this for you (§6). |
-| **Toggle fails on another OEM's phone** — non-Samsung phone, or a newer One UI than this build targets | Each manufacturer gates Developer options and Wireless debugging differently; some hide the pairing entry, forbid wireless debugging on non-trusted networks, or block background helpers harder | Treat this build as supported on One UI 8 / Android 16 only. On other phones, find the same three things by name (**Developer options → Wireless debugging → Pair device with pairing code**), allow wireless debugging on the current network, exclude the app from battery optimisation, and if the pairing entry is missing, the OEM has removed it — use the Shizuku build instead (§9). |
+| **Helper offline** — app chip says "Helper offline", tile says "Manual switch" | NetMode's keep-ready service is waiting for Wireless debugging, or Wireless debugging is unavailable (no Wi-Fi / it was turned off / OEM killed the helper) | Turn **Wireless debugging** on in Developer options and wait up to a minute; NetMode reconnects by itself without re-pairing. If you are away from Wi-Fi, tap **Change in phone Settings** or **Manual switch** and use the manual steps. If the card says **Automatic reconnect is off**, open Setup and tap **Connect** to turn it back on. Also allow NetMode to run unrestricted in **Settings → Apps → NetMode → Battery** if your OEM sleeps apps aggressively. |
+| **Toggle reverts after reboot** — works until restart, then off and will not come back by itself | Expected Android behaviour: Wireless debugging is switched off on every boot, and the port changes with it | Turn **Settings → Developer options → Wireless debugging** back on; the low-priority NetMode notification says when the helper is ready again. NetMode's boot receiver restarts the keep-ready service but never enables Wireless debugging (§6). |
+| **Away from Wi-Fi** — away from home / on mobile data and helper is offline | Wireless debugging normally needs Wi-Fi to turn on, so the automatic path cannot reconnect | Use **Change in phone Settings** (home warning card, Setup or Advanced) or the tile's **Manual switch**; `ManualModeActivity` shows the Samsung / OnePlus / generic steps and opens phone Settings. NetMode cannot verify a manual change and says so. |
+| **Toggle fails on another OEM's phone** — non-Samsung phone, or a newer One UI than this build targets | Each manufacturer gates Developer options and Wireless debugging differently; some hide the pairing entry, forbid wireless debugging on non-trusted networks, or block background helpers harder | A53 / One UI 8 / Android 16 is hardware-verified for 0.4.9; the OnePlus 12 / OxygenOS 16 / Android 17 target is not hardware-verified yet (see `docs/a53-acceptance-0.4.9.md`). On any phone, find the same three things by name (**Developer options → Wireless debugging → Pair device with pairing code**), allow wireless debugging on the current network, exclude the app from battery optimisation, and if the pairing entry is missing, the OEM has removed it — use the Shizuku build instead (§9). |
 
 **If nothing in the table fits:** revoke everything (§8), then set up again from §5. A clean pairing fixes most
 of these, and revoking first costs nothing.

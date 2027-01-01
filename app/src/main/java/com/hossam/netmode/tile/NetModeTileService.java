@@ -12,7 +12,7 @@ import android.widget.Toast;
 
 import com.hossam.netmode.MainActivity;
 import com.hossam.netmode.R;
-import com.hossam.netmode.bridge.BridgePortDiscovery;
+import com.hossam.netmode.bridge.BridgeKeeperService;
 import com.hossam.netmode.net.ApplyResult;
 import com.hossam.netmode.net.BackendProbe;
 import com.hossam.netmode.net.NetModes;
@@ -20,6 +20,7 @@ import com.hossam.netmode.net.NetworkModeManager;
 import com.hossam.netmode.net.Backends;
 import com.hossam.netmode.shizuku.ShizukuController;
 import com.hossam.netmode.telephony.Subscriptions;
+import com.hossam.netmode.ui.ManualModeActivity;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -42,67 +43,19 @@ public class NetModeTileService extends TileService {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ShizukuController.Listener shizukuListener = this::refresh;
     private volatile boolean busy;
-    private BridgePortDiscovery watch;
-    private volatile boolean reconnecting;
 
     @Override
     public void onStartListening() {
         ShizukuController.get().init(this);
         ShizukuController.get().addListener(shizukuListener);
+        BridgeKeeperService.ensureStarted(this);
         Backends.get(this).bindAll();
         refresh();
-        watchForHelper();
     }
 
     @Override
     public void onStopListening() {
         ShizukuController.get().removeListener(shizukuListener);
-        stopWatching();
-    }
-
-    /**
-     * Wireless debugging is on but the helper process is gone (ColorOS and friends kill it when it is
-     * switched off): adbd advertises its port, so start a fresh helper without sending the user to the
-     * app. Nothing here ever turns Wireless debugging on.
-     */
-    private void watchForHelper() {
-        if (watch != null || !Backends.get(this).nativeBridge().hasPermission()) {
-            return;
-        }
-        watch = new BridgePortDiscovery(this, (type, host, port, ours) -> {
-            if (ours && type.contains("connect")) {
-                IO.execute(() -> reconnectIfDown(port));
-            }
-        });
-        watch.start();
-    }
-
-    private void stopWatching() {
-        if (watch == null) {
-            return;
-        }
-        watch.stop();
-        watch = null;
-    }
-
-    private void reconnectIfDown(int port) {
-        if (busy || reconnecting) {
-            return;
-        }
-        Backends backends = Backends.get(this);
-        if (backends.nativeBridge().service() != null) {
-            return;
-        }
-        reconnecting = true;
-        try {
-            backends.nativeBridge().setConnectPort(String.valueOf(port));
-            backends.nativeBridge().startHelper(port);
-        } catch (Exception ignored) {
-            // the tile stays in its setup state and a tap still opens the app
-        } finally {
-            reconnecting = false;
-        }
-        refresh();
     }
 
     @Override
@@ -121,7 +74,11 @@ public class NetModeTileService extends TileService {
             if (!probe.ready()) {
                 busy = false;
                 final BackendProbe.Result finalProbe = probe;
-                main.post(() -> openSetup(finalProbe));
+                if (manualFallback(finalProbe)) {
+                    main.post(() -> openManual(finalProbe));
+                } else {
+                    main.post(() -> openSetup(finalProbe));
+                }
                 return;
             }
             final BackupHolder holder = new BackupHolder();
@@ -213,14 +170,17 @@ public class NetModeTileService extends TileService {
             return;
         }
         if (!probe.ready() || mask == null) {
-            // Tappable on purpose: the tap opens the app with the exact reason.
-            tile.setState(probe.status == BackendProbe.Status.NO_TELEPHONY
-                    || probe.status == BackendProbe.Status.NO_SUBSCRIPTION
-                    ? Tile.STATE_UNAVAILABLE : Tile.STATE_INACTIVE);
+            boolean manual = manualFallback(probe);
+            boolean noService = probe.status == BackendProbe.Status.NO_TELEPHONY
+                    || probe.status == BackendProbe.Status.NO_SUBSCRIPTION;
+            // Tappable on purpose: without a helper the tile opens the manual Settings guide.
+            tile.setState(noService ? Tile.STATE_UNAVAILABLE : Tile.STATE_INACTIVE);
             tile.setIcon(Icon.createWithResource(this, R.drawable.ic_tile_setup));
-            tile.setLabel("Setup needed");
-            tile.setSubtitle(probe.shortText());
-            tile.setContentDescription("NetMode needs attention: " + probe.detail);
+            tile.setLabel(manual ? "Manual switch" : "Setup needed");
+            tile.setSubtitle(manual ? "Tap for phone Settings" : probe.shortText());
+            tile.setContentDescription(manual
+                    ? "NetMode automatic switching is unavailable. Tap to change network mode in phone Settings."
+                    : "NetMode needs attention: " + probe.detail);
             tile.updateTile();
             return;
         }
@@ -246,19 +206,34 @@ public class NetModeTileService extends TileService {
         });
     }
 
+    private static boolean manualFallback(BackendProbe.Result probe) {
+        return probe.status != BackendProbe.Status.NO_TELEPHONY
+                && probe.status != BackendProbe.Status.NO_SUBSCRIPTION;
+    }
+
     private void openSetup(BackendProbe.Result probe) {
-        Intent intent = new Intent(this, MainActivity.class)
-                .putExtra(MainActivity.EXTRA_SETUP_REASON, probe.detail)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        launch(new Intent(this, MainActivity.class)
+                .putExtra(MainActivity.EXTRA_SETUP_REASON, probe.detail), 0,
+                "NetMode: " + probe.shortText());
+    }
+
+    private void openManual(BackendProbe.Result probe) {
+        launch(new Intent(this, ManualModeActivity.class)
+                .putExtra(ManualModeActivity.EXTRA_REASON, probe.detail), 1,
+                "NetMode: open Settings to change network mode");
+    }
+
+    private void launch(Intent intent, int requestCode, String failure) {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startActivityAndCollapse(PendingIntent.getActivity(this, 0, intent,
+                startActivityAndCollapse(PendingIntent.getActivity(this, requestCode, intent,
                         PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
             } else {
                 startActivityAndCollapse(intent);
             }
         } catch (Exception e) {
-            toast("NetMode: " + probe.shortText());
+            toast(failure);
         }
         refresh();
     }

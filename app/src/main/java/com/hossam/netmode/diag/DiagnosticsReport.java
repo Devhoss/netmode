@@ -49,6 +49,8 @@ public final class DiagnosticsReport {
         sb.append("backend   : ").append(activeBackend == null ? "none available" : activeBackend)
                 .append("  ·  ").append(backends.nativeBridge().state())
                 .append("  ·  ").append(backends.shizuku().state()).append('\n');
+        sb.append("auto      : ")
+                .append(backends.nativeBridge().keepReady() ? "on" : "off").append("\n");
         sb.append("shellUid  : ").append(backend.shellUid()).append("  (2000 = adb/shell, 0 = root)\n");
         sb.append("readPhone : ")
                 .append(context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE)

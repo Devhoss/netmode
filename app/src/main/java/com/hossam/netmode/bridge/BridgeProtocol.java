@@ -7,7 +7,7 @@ package com.hossam.netmode.bridge;
  */
 final class BridgeProtocol {
 
-    static final int API = 2;
+    static final int API = 3;
 
     private BridgeProtocol() {
     }

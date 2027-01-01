@@ -7,8 +7,13 @@
 
     <!-- Native bridge: loopback ADB transport to this phone's own adbd. -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- Pairing code prompt and bridge status. Nothing else uses notifications. -->
+    <!-- Pairing code prompt, bridge status and the keep-ready notification. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Restart the keep-ready watcher after a reboot so it can reconnect when Wireless debugging returns. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
     <!-- Pulled in by transitive dependencies, never used by NetMode. -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" tools:node="remove" />
@@ -37,6 +42,11 @@
         </activity>
 
         <activity
+            android:name=".ui.ManualModeActivity"
+            android:exported="false"
+            android:label="Change network mode" />
+
+        <activity
             android:name=".ui.SetupActivity"
             android:exported="false"
             android:label="@string/setup_title" />
@@ -56,6 +66,26 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+
+        <!-- Keeps the user-enabled helper recoverable without turning Wireless debugging on. -->
+        <service
+            android:name=".bridge.BridgeKeeperService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the user-enabled on-device debugging bridge recoverable when Wireless debugging is available" />
+        </service>
+
+        <receiver
+            android:name=".bridge.BridgeBootReceiver"
+            android:exported="true"
+            android:directBootAware="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Not exported: only this app's own notification action can reach it. -->
         <receiver

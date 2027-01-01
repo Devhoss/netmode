@@ -49,16 +49,19 @@ the new one, and re-capture baselines. Never rotate by accident.
 
 ```
 ./gradlew :app:assembleRelease
-aapt2 dump permissions app/build/outputs/apk/release/app-release.apk     # expect 4 permissions, see below
+aapt2 dump permissions app/build/outputs/apk/release/app-release.apk     # expect the 8 permissions below
 apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk
 sha256sum app/build/outputs/apk/release/app-release.apk
 unzip -l  app/build/outputs/apk/release/app-release.apk | grep '\.so'    # pairing + conscrypt only
 ```
 
-Expected permissions: `READ_PHONE_STATE`, `INTERNET`, `POST_NOTIFICATIONS`,
+Expected permissions: `READ_PHONE_STATE`, `INTERNET`, `POST_NOTIFICATIONS`, `ACCESS_NETWORK_STATE`,
+`RECEIVE_BOOT_COMPLETED`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, and
 `moe.shizuku.manager.permission.API_V23` (declared so the optional Shizuku backend can be authorized).
+No storage, location, accessibility, device-admin, `WRITE_SECURE_SETTINGS` or `MODIFY_PHONE_STATE`
+permission is declared; the keep-ready service uses `specialUse` with the manifest subtype property.
 
 ## Versioning
 
 `versionCode` must increase for every build that should update an installed copy. `versionName` carries
-the milestone tag (`0.2-bridge`).
+the milestone tag (`0.4.9`).

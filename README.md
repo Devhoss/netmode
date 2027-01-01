@@ -28,12 +28,14 @@ the first external target and remains *unverified* until its owner runs the acce
   registered on 4G, the app says so.
 - **Per-SIM**: when the phone has two SIMs, a chip selector picks the target SIM; every SIM keeps its
   own original-preference baseline, bound to the SIM identity.
-- **Quick Settings tile**: `4G Only` / `5G Auto` / `Switching…` / `Setup needed`, re-read from the
-  device every time the shade opens.
+- **Quick Settings tile**: `4G Only` / `5G Auto` / `Switching…` / `Manual switch`, re-read from the
+  device every time the shade opens. When the helper is unavailable, tapping it opens the manual
+  Settings guide instead of a dead end.
 - **Guided setup** for the one-time Wireless debugging permission, with a plain-language "Why is this
-  needed?" and a reconnect flow after a restart.
-- **Advanced screen**: restore the original preference, save/forget the baseline, stop the helper,
-  Shizuku authorization, forget the pairing, and a copyable diagnostics report.
+  needed?", a keep-ready foreground service that reconnects when Wireless debugging returns, and a
+  manual fallback that works without Wi-Fi.
+- **Advanced screen**: restore the original preference, save/forget the baseline, stop the helper and
+  automatic reconnect, Shizuku authorization, forget the pairing, and a copyable diagnostics report.
 - **Material 3 styling in code** (no extra UI dependency), light and dark themes, accessible labels.
 
 ## How it works
@@ -57,9 +59,18 @@ NetMode UI / QS tile
 **Native bridge (default).** The app pairs with its own device's `adbd` over loopback (Wireless
 debugging; six-digit code; pairing implemented natively from AOSP's `pairing_auth` semantics over
 BoringSSL). A short-lived shell command then starts a helper out of the same APK, running as uid 2000
-and serving only four narrow operations: read the mask, write the mask, info, stop. The helper mints
-a 128-bit token; every request carries a nonce and an HMAC-SHA256, and the app refuses any helper that
-does not report uid 2000. Nothing can enable Wireless debugging on the user's behalf.
+and serving only five narrow operations: read the mask, write the mask, info, ping, stop. The helper
+mints a 128-bit token; every request carries a nonce and an HMAC-SHA256, and the app refuses any
+helper that does not report uid 2000. It stays alive while NetMode is installed (uninstall ends it
+through a package-presence lease) and is stopped explicitly by **Stop helper and automatic
+reconnect** or **Forget pairing**.
+
+A low-priority foreground service keeps the bridge recoverable: when the helper is gone it watches
+for `adbd`'s advertised connect port and relaunches the helper as soon as Wireless debugging is
+available again, without opening the app or re-pairing. It never turns Wireless debugging on, never
+writes a debugging setting, and does not run after an explicit Stop/Forget. If Wireless debugging
+cannot be enabled (for example on mobile data), the tile and app offer a manual Settings guide and
+say plainly that automatic switching is paused.
 
 **Shizuku (optional fallback).** If Shizuku is installed and authorized, it is used when the native
 helper is not available.
@@ -91,8 +102,11 @@ restore : the stored baseline for that SIM identity
    3. tap **Connect**; NetMode finds the port and starts its helper.
 3. Use the selector, the Quick Settings tile, or the notification.
 
-Android turns Wireless debugging off at every restart. After a reboot the app shows **Reconnect**; the
-helper is started again the same way. NetMode never enables Wireless debugging for you.
+Android turns Wireless debugging off at every restart. NetMode's keep-ready service waits for it to
+come back: turn Wireless debugging on again and the helper reconnects by itself, with no new pairing.
+NetMode never enables Wireless debugging for you. If you are away from Wi-Fi and Wireless debugging
+cannot be turned on, use **Change in phone Settings** (also reachable from the tile) to switch the
+mode manually.
 
 ## Build
 
@@ -116,8 +130,11 @@ apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk
 sha256sum app/build/outputs/apk/release/app-release.apk
 ```
 
-Manifest permissions are exactly: `READ_PHONE_STATE`, `INTERNET`, `POST_NOTIFICATIONS`,
-`moe.shizuku.manager.permission.API_V23`.
+Manifest permissions are: `READ_PHONE_STATE`, `INTERNET`, `POST_NOTIFICATIONS`,
+`ACCESS_NETWORK_STATE`, `RECEIVE_BOOT_COMPLETED`, `FOREGROUND_SERVICE`,
+`FOREGROUND_SERVICE_SPECIAL_USE`, and `moe.shizuku.manager.permission.API_V23`. None is a dangerous
+runtime permission beyond phone state and notifications; there is no root, no secure-settings write,
+and no accessibility permission.
 
 ## Repository layout
 
@@ -126,6 +143,7 @@ app/src/main/java/com/hossam/netmode/
   MainActivity.java                home screen (all views built in code)
   ui/Palette.java, ui/Ui.java      theme colours and builders
   ui/SetupActivity.java            guided setup
+  ui/ManualModeActivity.java       manual Settings fallback when the helper is unavailable
   ui/AdvancedActivity.java         recovery, diagnostics
   tile/NetModeTileService.java     Quick Settings tile
   net/NetworkModeManager.java      read → decide → write → verify; baselines
@@ -133,7 +151,7 @@ app/src/main/java/com/hossam/netmode/
   net/BackendProbe.java            ordered capability probe
   net/Backends.java                native → Shizuku → none, chosen per call
   net/ApplyResult.java             outcome incl. readback verdict
-  bridge/                          native bridge: pairing, identity, client, helper, service
+  bridge/                          native bridge: pairing, identity, client, helper, keeper, boot receiver
   shizuku/                         Shizuku controller and UserService
   service/                         uid-2000 service and reflective telephony
   telephony/, store/, capability/, diag/
@@ -151,7 +169,8 @@ docs/                              reports and acceptance records
 |---|---|
 | [docs/architecture.md](docs/architecture.md) | engine, backends, bridge protocol, tile state machine |
 | [docs/acceptance-0.3.md](docs/acceptance-0.3.md) | measured acceptance on the A53 (UI states, switching, tile, pairing) |
-| [docs/integration-report.md](docs/integration-report.md) | 0.2 / 0.2.1 measured record (bridge, pairing, 30-minute idle expiry) |
+| [docs/a53-acceptance-0.4.9.md](docs/a53-acceptance-0.4.9.md) | 0.4.9 A53 acceptance: lease, keep-ready service, Stop/Forget, manual fallback, boot recovery |
+| [docs/integration-report.md](docs/integration-report.md) | 0.2 / 0.2.1 measured record plus the 0.4.9 hardening summary |
 | [docs/ui-0.3.md](docs/ui-0.3.md) | screens, components, states, theming |
 | [docs/security-audit.md](docs/security-audit.md), [docs/security-report.md](docs/security-report.md) | permissions, threat model, helper protocol |
 | [docs/keystore-audit-0.3.md](docs/keystore-audit-0.3.md) | release signing identity audit |
@@ -164,8 +183,17 @@ docs/                              reports and acceptance records
 ## Known limitations
 
 - **Wireless debugging resets on restart.** Android switches it off and NetMode cannot (and will not)
-  turn it back on. Expect one **Reconnect** after each reboot.
-- **The helper is short-lived by design**: it stops after 30 minutes without an authenticated request.
+  turn it back on. NetMode reconnects by itself once you turn Wireless debugging on again; on mobile
+  data without Wi-Fi, use the manual Settings guide.
+- **The automatic path still depends on Wireless debugging.** Some OEMs, including OxygenOS/ColorOS,
+  kill the helper when Wireless debugging goes off; the keep-ready service then waits to relaunch it.
+  Without root or accessibility automation this cannot be guaranteed on a cellular-only reboot.
+- **The keep-ready service shows a persistent low-priority notification.** It is what allows
+  background reconnect; **Stop helper and automatic reconnect** turns it off.
+- **Uninstall cleanup is a lease, not instant.** Every 5 minutes the helper checks whether NetMode is
+  still installed and exits after two confirmed absences (typically 5–10 minutes while the phone is awake;
+  device sleep can delay it). Explicit Stop/Forget is immediate. Clearing app data without uninstalling
+  leaves an unreachable helper until the next reboot or uninstall; Stop the helper first.
 - **A restore is refused after a SIM swap** until a new baseline is captured — by design.
 - **The tile cannot follow changes made elsewhere** (OEM settings or another app): Android publishes no
   event for the preference; it re-reads when the shade opens and after its own writes.
@@ -175,9 +203,11 @@ docs/                              reports and acceptance records
 
 ## Privacy
 
-No accounts, no analytics, no telemetry, no background service. `INTERNET` is declared solely for the
-loopback ADB connection to the phone's own `adbd` (127.0.0.1). Diagnostics contain manufacturer, model,
-API level, subscription ids and bitmask values — never phone numbers, IMSI, ICCID or IMEI.
+No accounts, no analytics, no telemetry, and no network server of any kind. The only background
+component is the local keep-ready foreground service/notification; it never leaves the phone.
+`INTERNET` is declared solely for the loopback ADB connection to the phone's own `adbd` (127.0.0.1)
+and local mDNS discovery. Diagnostics contain manufacturer, model, API level, subscription ids and
+bitmask values — never phone numbers, IMSI, ICCID or IMEI.
 
 ## Licence
 

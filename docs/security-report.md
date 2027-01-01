@@ -1,9 +1,17 @@
 # NetMode Bridge PoC — Security and Lifecycle Audit
 
-Package: `com.hossam.netmode.bridgepoc`
+Package: `com.hossam.netmode.bridgepoc` (original PoC audit) — integrated app is `com.hossam.netmode`
 Target device: Samsung SM-A536B (Galaxy A53 5G), Android 16 / One UI 8, non-root, uid 2000 (shell) helper
 Audit date: 2026-12-23 · Scope: the PoC as implemented (pairing, privileged helper, loopback command channel, manifest, lifecycle)
 Method: design review against the stated implementation plus measured behaviour supplied by the team; Android/ADB platform behaviour verified against primary sources (see References). No code was modified, no phone was contacted, and `E:\dev` was not touched during this audit.
+
+> **Update 0.4.9 (2026-12-30).** This document began as the PoC audit. Where it below mentions a 30/45-minute
+> idle exit, an uninstall orphan helper, "no foreground service", or the old 4-permission manifest,
+> **Addendum 3 at the end supersedes it**: the helper now has a package-presence lease, explicit in-app
+> Stop/Forget sends STOP and disables automatic relaunch, a user-enabled low-priority `specialUse` foreground
+> service plus boot receiver handle reconnect (never enabling Wireless debugging), and the manifest is listed in
+> `docs/security-audit.md`. Measured A53 results are in `docs/a53-acceptance-0.4.9.md`; OnePlus 12 remains
+> hardware-unverified.
 
 ---
 
@@ -15,7 +23,7 @@ Three structural facts dominate the risk picture, and none of them are implement
 
 1. **Pairing gives the app a full ADB key.** Once paired, the app's RSA-2048 key is in `adb_keys` like any workstation key: no scoping, no per-key capability, no expiry. A leaked private key is a remote shell on the LAN while wireless debugging is on. The only revocation is `Settings → Wireless debugging → Paired devices → Forget`, plus revoking the app's stored key and token.
 2. **The helper is a shell process, not a restricted service.** The five-verb protocol limits *the app*; it does not limit *the uid*. Anything that can run an `app_process` at uid 2000 already has full shell. Binder-only hand-off is not impossible in principle, only currently impossible without a second app (measured: `CONTEXT=none`; `ActivityThread.systemMain` refused for non-`SYSTEM_UID`; `ServiceManager.addService` refused for the shell domain).
-3. **The helper outlives the app's consent.** It survives app force-stop (measured), survives "Forget device" and turning wireless debugging off, and outlives uninstall until the 45-minute idle timer. The user's most obvious revoke gesture does not stop privileged control.
+3. **The helper outlives the app's consent unless the user stops it.** It survives app force-stop (measured) and, on the A53, turning wireless debugging off; on a OnePlus 12 it died when wireless debugging was switched off. As of 0.4.9, explicit in-app **Stop helper and automatic reconnect** / **Forget pairing on this phone** ends the helper immediately and disables automatic relaunch; uninstalling NetMode ends it through a package-presence lease (two confirmed misses, about 5–10 minutes while awake; sleep can delay). System *Paired devices → Forget* alone still does not stop a running helper, so in-app Stop/Forget must come first.
 
 Within the token channel the cryptography is adequate (128-bit token, constant-time compare over the whole line, 512-byte cap, 5-second read timeout, one connection at a time, ephemeral port printed over the authenticated ADB channel). The weaknesses are around *when* the token is disclosed and who is allowed to hold the socket: the token appears in the argv of the `sh -c` launch wrapper (SEC-03), the app has no way to know it is talking to its own helper before it sends the token (SEC-04), and one local app holding a connection locks the helper out of its owner (SEC-05).
 
@@ -68,17 +76,17 @@ Status legend — **Confirmed**: observed by measurement, or fixed by the launch
 | ID | Severity | Issue | Fix | Status |
 |----|----------|-------|-----|--------|
 | SEC-01 | Critical | The app's pairing key is a full ADB host key in `adb_keys`; compromise yields a shell at uid 2000 for as long as the pairing lasts, over the LAN while wireless debugging is on. No scoping exists. | Treat the key as a device credential: rotate on every revoke, keep wireless debugging off except during provisioning (§10), never export the key off-device, and document the revocation path in-app. | Design-inherent |
-| SEC-02 | High | Helper survives app force-stop and is re-attachable by a new app process; it also survives "Forget device", "Revoke authorizations", and turning wireless debugging off. Privileged control persists after the user's revoke gesture. | Add a lifetime lease: exit when `Settings.Global.adb_wifi_enabled` is 0 (poll ~30 s, or on each `INFO`), reduce the idle timeout to 10 min for the PoC, and make the app send `STOP` before any unpair. Document that Forget does not stop a running helper. | Confirmed |
+| SEC-02 | High | Helper survives app force-stop and is re-attachable by a new app process; on the A53 it also survives system "Forget device", "Revoke authorizations" and turning wireless debugging off (on a OnePlus 12 it died with the toggle). Privileged control persists after the user's system-settings revoke gesture. | 0.4.9: explicit in-app Stop/Forget sends `STOP`, clears the token/port and disables automatic relaunch; a package-presence lease ends the helper after uninstall (two misses of `/system/bin/pm list packages <package>`, ~5–10 min awake; failed checks ignored). Do not key off `adb_wifi_enabled`, because operating with Wireless debugging off is a supported case. Document ordering: in-app Stop/Forget first, then system Paired devices → Forget. | Mitigated in 0.4.9 (system Forget alone still leaves a running helper; helper survives force-stop by design) |
 | SEC-03 | High | The token is an argument to the `sh -c` wrapper (`printf '%s\n' <token> \| …`), so it is in that shell's argv — readable by any uid-2000 process and by root, and visible in `ps`. | Do not use a shell wrapper: write the token to the ADB shell's stdin channel and `exec` `app_process` directly, or pass only `SHA-256(token)` and require an HMAC challenge-response. Never echo it in the pairing UI or logs. | Confirmed by construction |
 | SEC-04 | Medium | Nothing authenticates the helper before the token is sent. If a rogue app binds the port first, the app connects and hands over the token; `READY <port>` over the ADB channel narrows this but does not prove peer identity. | Make the first exchange a challenge: app sends `INFO <nonce>`, helper replies `INFO uid=2000 <HMAC(token,nonce)>`, and the app refuses to send the token unless both match. Reject fixed/guessed ports entirely. | Verify (gap if `INFO` uid check absent) |
 | SEC-05 | Medium | One connection at a time, so any installed app can hold the socket open and lock the owner out (`SEC-05a` DoS), and the pre-auth read path parses attacker-controlled bytes for up to 5 s (`SEC-05b`). | Serve at most two connections with the authenticated one reserved, use a 500 ms deadline for the pre-auth line, and close the listener whenever no authenticated session exists (app reconnects per operation). | Confirmed |
 | SEC-06 | Medium | No failed-attempt throttling or lockout. Brute force is infeasible against 128 bits, but an unlimited oracle is unnecessary exposure on a socket every local app can reach. | After 3 bad tokens in 60 s, close the listener and exit; log a single redacted line. | Confirmed gap |
-| SEC-07 | Medium | Revocation is an illusion: `Settings → Paired devices → Forget` and `Revoke adb debugging authorizations` stop adbd from accepting the key but do not stop the helper, which no longer needs adbd. | Fold into SEC-02; surface a "Stop helper" action next to "Forget", and state the ordering in the UI copy: stop the helper, then forget the pairing. | Confirmed |
-| SEC-08 | Medium | The op set bounds the app, not the uid. A shell-uid `app_process` can run arbitrary code; the five verbs are a policy, not a sandbox. | Accept and document. Enforce in review: no `Runtime.exec`, no `ProcessBuilder`, no `java.io` file APIs, no `PackageManager` in the helper (the probe's `id` child must not ship). Add a unit test asserting the helper class graph reaches no process/file API. | Design-inherent |
-| SEC-09 | Medium | On uninstall the token dies with the app's prefs but the helper keeps running with a bearer secret nobody holds, holding the port and `phone` access until the 45-minute idle timer. | Short idle timeout (SEC-02) plus a "start-up sweep": on first launch after install, connect to any known port, send `STOP`, and relaunch. | Confirmed |
+| SEC-07 | Medium | Revocation is an illusion: `Settings → Paired devices → Forget` and `Revoke adb debugging authorizations` stop adbd from accepting the key but do not stop the helper, which no longer needs adbd. | Fold into SEC-02; surface a "Stop helper and automatic reconnect" action next to "Forget pairing on this phone", and state the ordering in the UI copy: stop the helper, then forget the pairing. | Mitigated in 0.4.9: Stop/Forget both send `STOP`, clear the stored port/token and stop the keep-ready service; docs and dialogs state the ordering. System Forget alone still does not stop a running helper. |
+| SEC-08 | Medium | The op set bounds the app, not the uid. A shell-uid `app_process` can run arbitrary code; the five verbs are a policy, not a sandbox. | Accept and document. Enforce in review: no `Runtime.exec`, no file APIs, no `PackageManager`; the only helper process execution is the fixed-argument `/system/bin/pm list packages <package>` lease check (validated package name). The Android 17 write fallback in `ReflectiveTelephony` uses a fixed `cmd phone …` argv. Add a unit test asserting the helper class graph stays narrow. | Design-inherent |
+| SEC-09 | Medium | On uninstall the token dies with the app's prefs but the helper keeps running with a bearer secret nobody holds, holding the port and `phone` access until the 45-minute idle timer. | Replace the idle timeout with a package-presence lease: poll `/system/bin/pm list packages <com.hossam.netmode>` every 5 min; after two confirmed absent answers exit; a failed query never kills a working helper. Explicit Stop/Forget is immediate. | Mitigated in 0.4.9 (measured on A53: absent-package helper exited after ~10 min, between 9m53s and 10m13s elapsed; present-package helper stayed alive; sleep can delay the lease) |
 | SEC-10 | Low | The launcher activity is exported (required for `LAUNCHER`), so any app can bring the pairing flow to the foreground to bait the user. | Ignore action extras (already done), show the paired key fingerprint and target port on the confirm screen, require an explicit tap before writing the token, and keep the flow `singleTask`. | Confirmed |
 | SEC-11 | Low | The six-digit code transits a notification reply (`RemoteInput`), so it exists in notification content and in app memory. | Post the request as `VISIBILITY_SECRET`, never include the code itself in the notification, clear the `RemoteInput` text after use, and never persist or log the reply. | Verify |
-| SEC-12 | Low | No foreground service, so a cached app is frozen by the app freezer when the screen goes off; a long operation stalls silently mid-flight while the helper stays up. | Keep operations short and user-initiated (current design), or run a `specialUse` foreground service while a modal operation is in flight (§10). | Confirmed |
+| SEC-12 | Low | No foreground service for in-flight operations, so a cached app is frozen by the app freezer when the screen goes off; a long operation stalls silently mid-flight while the helper stays up. | Keep operations short and user-initiated (current design). 0.4.9 adds a `specialUse` foreground service only for keep-ready helper recovery, not for modal UI operations (§10). | Accepted; recovery-only FGS added in 0.4.9 |
 | SEC-13 | Low | `libadb-android:3.1.1` pulls `bcprov-jdk15to18:1.81`, which is in the affected range of CVE-2025-14813 (fixed in 1.81.1); a second, separately-declared BouncyCastle can coexist and shadow it. | Pin a single `bcprov` ≥ 1.84 (or 1.81.1 minimum), keep one version on the classpath, and exclude `bcpkix`/`bcutil` if unused. | Confirmed (pom) |
 | SEC-14 | Low | Supply chain: libadb-android is dual `GPL-3.0-or-later OR Apache-2.0` but its POM declares `license: Other`; it bundles `spake2-android:2.2.1`, which is **LGPL-3.0** (a GPL-3.0-only sibling module also exists); that SPAKE2 implementation is self-described as unaudited, and a downstream fork had to strip `System.out` prints of intermediate key material — which in our design is the ADB channel. | Elect Apache-2.0 in `NOTICE`, ship the LGPL notice plus a written offer/source pointer for spake2, verify no key material or private scalar is printed to stdout by any dependency (it would land in the ADB stream), and prefer the pinned AAR over a floating `+`. | Confirmed |
 | SEC-15 | Low | The AAR is resolved from JitPack, which builds from source on demand; no checksum or signature is verified. | Add `gradle/verification-metadata.xml`, or vendor the AAR in-tree with a SHA-256 recorded in `NOTICE`. | Confirmed |
@@ -107,7 +115,7 @@ Status legend — **Confirmed**: observed by measurement, or fixed by the launch
 - The listener binds `127.0.0.1` explicitly, never `0.0.0.0` — it is not reachable from Wi-Fi at all.
 - The token is rotated per helper launch and read from stdin, so it is not in the helper's argv or environment.
 - Token comparison is constant-time over the whole line, which removes the classic early-exit timing oracle; 512-byte cap and 5 s timeout remove unbounded-read and slowloris primitives.
-- Manifest is minimal: `INTERNET` + `POST_NOTIFICATIONS`, `allowBackup=false`, receiver `exported=false`, extras honoured only when debuggable.
+- Manifest in 0.4.9: `READ_PHONE_STATE`, `INTERNET`, `POST_NOTIFICATIONS`, `ACCESS_NETWORK_STATE`, `RECEIVE_BOOT_COMPLETED`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, and the Shizuku authorization permission; `allowBackup=false`; `BridgeBootReceiver` exported only for system `BOOT_COMPLETED` / `MY_PACKAGE_REPLACED`; pairing receiver and keep-ready service not exported; extras honoured only when debuggable. No root, secure-settings write, accessibility, location, storage or package-enumeration permission.
 
 ---
 
@@ -230,36 +238,36 @@ Note the direction that *is* possible today: the helper can *call* the app over 
 
 ---
 
-## 8. Lifecycle
+## 8. Lifecycle (updated for 0.4.9)
 
 ```
  [unpaired] --pair+key--> [paired, no helper] --spawn--> [helper: LISTENING] --token--> [SESSION]
                                    ^                          |   \                        |
-                                   |                          |    \--idle 45 min--> exit  |
-                                   |                          |    \--STOP--------> exit  |
-                                   |                          |    \--crash-------> exit  |
-                                   +--- re-attach (new app process) ---------------------+
+                                   |                          |    \--app uninstalled--> exit (lease)
+                                   |                          |    \--STOP------------> exit
+                                   |                          |    \--crash-----------> exit
+                                   +--- re-attach (new app process), or keep-ready service relaunch
 ```
 
-| Event | Measured behaviour | Assessment | Action |
-|-------|--------------------|------------|--------|
-| **App force-stop** | Helper survives; a new app process re-attaches | **Acceptable but must be explicit.** It is the feature that makes the design usable (no re-pair per launch), and the helper is not more powerful than a helper the app could spawn anyway. It becomes unacceptable when paired with SEC-02's survival after *revocation*. | Show a persistent "helper running" indicator; provide "Stop helper". |
-| **App force-stop + prefs intact** | Re-attach works because token and port are persisted | Correct. Ensure the persisted port is never trusted without the `INFO <nonce>` check (SEC-04). | Add the handshake. |
-| **Helper crash** | Socket disappears; app sees `ECONNREFUSED` | Fine. Only risk is a half-written mask (`WRITE` applied, response lost) | App should `READ` back after every `WRITE` and reconcile; treat `READ` as the source of truth. |
-| **Device reboot** | Helper dies; `adb_wifi_enabled` resets to `0` | Correct and desirable: privileged state does not survive reboot, and adbd stops listening | App should detect "helper gone + wireless debugging off" on start and offer one-tap re-provision. |
-| **Idle 45 min** | Helper exits | Reasonable upper bound; 45 min is long for a bearer-secret process | Reduce to 10 min for the PoC; add `INFO`-based liveness so the app knows it expired. |
-| **Explicit "Stop helper"** | `STOP` → exit | The *only* user action that actually revokes privileged control | Make it the primary revoke affordance (SEC-07), and confirm with "privileged access ends now". |
-| **Pairing revoked while helper runs** | Helper continues; its authority never depended on adbd | **The most misleading state in the design.** The user has revoked ADB, and privileged control continues | Exit when `adb_wifi_enabled == 0` and on the next `INFO`; app sends `STOP` before unpairing (SEC-02). |
-| **Wireless debugging toggled off** | Same as above: adbd's TLS server stops, helper survives | Acceptable if the helper exits on the same signal | Same fix. |
-| **App uninstalled** | Helper survives, token unreachable, port held, `phone` access retained | Bad: orphan privileged process with no supervisor | Short idle timeout + first-launch sweep (SEC-09). |
-| **App data cleared** | Prefs gone → key and token gone → helper unreachable, pairing entry now dead | Benign but leaves a dead `adb_keys` entry and an orphan helper | Same as above; document "Clear data = re-pair required". |
-| **OTA / One UI update** | Pairing entries survive app updates; system updates may reset `adb_wifi_enabled` and kill uid-2000 processes (reboot implied) | Expect re-provisioning after OTA | App should verify pairing liveness on start, not assume it. |
+| Event | Measured behaviour (0.4.9 on the A53, Android 16) | Assessment | Action |
+|-------|-----------------------------------------------------|------------|--------|
+| **App force-stop** | Helper survives; a new app process re-attaches. The keep-ready foreground service/notification stays while the app is running for keep-ready; force-stopping the app also stops its service. | **Acceptable but must be explicit.** It is the feature that makes the design usable (no re-pair per launch). App force-stop alone is not a helper revoke; use in-app Stop/Forget. | Low-priority ongoing notification while keep-ready is on; "Stop helper and automatic reconnect" in Advanced. |
+| **App force-stop + prefs intact** | Re-attach works because token and port are persisted | Correct. Persisted port is never trusted without the `NONCE`/HMAC handshake (fixed, SEC-04). | Keep the handshake. |
+| **Helper crash / killed** | Socket disappears; keep-ready service sees it missing within one poll (60 s alive / 30 s missing-retry) plus connect-only mDNS and network callbacks | Fine. Only risk is a half-written mask (`WRITE` applied, response lost). | A53: helper killed with Wi-Fi + Wireless debugging on was relaunched within 75 s; with Wi-Fi off the service waited without relaunching; after Wi-Fi + Wireless debugging returned, helper came back within ~65 s. App reads back after every write. |
+| **Device reboot** | Helper dies; `adb_wifi_enabled` resets to `0`; `BridgeBootReceiver` restarts the keep-ready service when keep-ready is on | Correct: privileged state does not survive reboot and adbd is not listening; no auto-enable of Wireless debugging. | Notification says waiting for Wireless debugging; user turns it on; service relaunches helper, no re-pairing. A53 testing in `docs/a53-acceptance-0.4.9.md`. |
+| **No requests / idle** | No idle timeout in 0.4.9. The helper stays alive while `com.hossam.netmode` is installed; lifetime is governed by the package lease and explicit Stop. | Deliberate: the old 30-minute idle exit stranded the user away from Wi-Fi. | Lease query is fixed `/system/bin/pm list packages <package>` every 5 min; two confirmed misses exit; failed query ignored. |
+| **Explicit Stop / Forget** | `STOP` → exit; token/port cleared; `keep_ready=false`; service stopped; notification removed; background relaunch refused until next successful user Connect. | The primary revoke affordance (SEC-07). | A53: Stop killed helper, stopped service and notification, and left auto-reconnect off until Setup Connect. |
+| **System *Paired devices → Forget* / Revoke authorizations while helper runs** | Stops adbd accepting the key but does not stop the running helper on the A53. | Still misleading as the *only* revoke gesture. | In-app **Stop helper and automatic reconnect** / **Forget pairing on this phone** first, then system Forget; documented in Setup/Advanced and `docs/migration.md`. |
+| **Wireless debugging toggled off** | A53: helper keeps serving (measured). OnePlus 12: helper dies (measured on earlier build); keep-ready service waits and relaunches when the toggle returns on A53; OnePlus 12 0.4.9 path unverified. App never writes or enables Wireless debugging. | Not a revocation control; an OEM-dependent lifetime event. | Service starts connect-only discovery only when helper is missing; never calls `settings put` or enables debugging. |
+| **App uninstalled** | Package-presence lease exits helper after two confirmed absent answers (~5–10 min while awake; sleep may delay the check). | Mitigated in 0.4.9 (SEC-09). A failed lease query never kills a working helper. | A53: dummy helper launched with missing package `com.hossam.netmode.absent` exited after ~10 min (absent at 10m13s elapsed, present at 9m53s); the real helper with the installed package stayed alive. Explicit Stop before uninstall is immediate. |
+| **App data cleared** | Prefs gone → key and token gone → helper unreachable, pairing entry dead; the package is still installed, so the lease does not fire and the helper remains until reboot or uninstall. | Benign but leaves a dead `adb_keys` entry and an unreachable helper. | Document "Clear data = re-pair required; Stop helper first (or reboot) to end the old helper." Residual risk (below). |
+| **OTA / One UI update** | Pairing entries survive app updates; `MY_PACKAGE_REPLACED` restarts the keep-ready service when keep-ready is on; system updates may reset `adb_wifi_enabled` and kill uid-2000 processes (reboot implied) | Expect re-provisioning of Wireless debugging after OTA/reboot | App verifies helper liveness through the service; pairing persists. |
 
 ---
 
 ## 9. Manifest, permissions, transport, and degraded modes
 
-Declared: `INTERNET`, `POST_NOTIFICATIONS`. Also expected from the description: launcher activity `exported=true`, notification receiver `exported=false`, `allowBackup=false`. That is a minimal and correct set; nothing here needs `QUERY_ALL_PACKAGES`, `FOREGROUND_SERVICE`, `WAKE_LOCK`, or any telephony permission (the privileged calls happen at uid 2000, where the platform's own checks apply — the app itself never needs `MODIFY_PHONE_STATE`, which it could not obtain anyway).
+Declared in 0.4.9 (exact APK output in `docs/security-audit.md`): `READ_PHONE_STATE`, `INTERNET`, `POST_NOTIFICATIONS`, `ACCESS_NETWORK_STATE`, `RECEIVE_BOOT_COMPLETED`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, and `moe.shizuku.manager.permission.API_V23`. The original PoC declared only `INTERNET` and `POST_NOTIFICATIONS`; the additions exist only for the native bridge's keep-ready recovery, never for remote networking or telephony writes. Still absent: `QUERY_ALL_PACKAGES`, `WRITE_SECURE_SETTINGS`, `WRITE_APN_SETTINGS`, `MODIFY_PHONE_STATE`, storage, location, accessibility, device-admin. The privileged telephony calls happen at uid 2000, where the platform's own checks apply. `BridgeKeeperService` is not exported; `BridgeBootReceiver` is exported only for system `BOOT_COMPLETED`/`MY_PACKAGE_REPLACED`; the pairing receiver is not exported; `allowBackup=false`.
 
 Points to keep or fix:
 
@@ -275,9 +283,9 @@ Points to keep or fix:
 ## 10. Android 16 / One UI 8 specifics
 
 - **Loopback from background apps is fine.** Local Network Protection in Android 16 gates access to LAN ranges (`10/8`, `172.16/12`, `192.168/16`, link-local, CGNAT, multicast/broadcast) behind a permission for apps that target 36 and opt in; the platform's definition of a local network does not include loopback, and loopback traffic stays inside the host namespace. Android 17 enforces `ACCESS_LOCAL_NETWORK` for LAN access and additionally blocks *cross-profile* loopback traffic — so if the app is ever used inside a work profile or secondary user while adbd runs outside it, re-measure before assuming it works.
-- **A foreground service is not required by this design** — and that is a feature. The privileged process is not the app's process, so it is not subject to app freezer, App Standby buckets, Doze, or Samsung's per-app sleep lists. An FGS would only be needed if the *app* must stay unfrozen for long operations (pairing takes seconds; a mask write takes milliseconds). If that ever changes, the correct type is `specialUse` with a `<property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE">` justification plus `FOREGROUND_SERVICE_SPECIAL_USE`; `dataSync` is a poor fit (it is for data transfer and is time-capped on 15+), and `connectedDevice` is a poor fit because there is no external device.
+- **The helper itself does not need the app's process.** The privileged process is separate and is not subject to app freezer, App Standby, or Doze by the app-level mechanisms. **0.4.9 adds a recovery-only foreground service**: `BridgeKeeperService` uses type `specialUse` with `FOREGROUND_SERVICE_SPECIAL_USE` and the required `<property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE">` justification. It exists only to notice a missing helper and relaunch it when `adbd` advertises a connect port; it shows a low-importance ongoing notification, never writes settings, and stops on explicit Stop/Forget. `dataSync` would be a poor fit (time-capped on 15+, intended for transfer) and `connectedDevice` is a poor fit (no external device). `BridgeBootReceiver` restarts it after boot/update only when keep-ready is on; it does not start a helper on boot. Long session/Doze behaviour on Samsung and OnePlus is not fully verified (see acceptance record).
 - **Cached apps are frozen** (Android 12+). If the user leaves the app mid-pairing, the socket read can stall and the reply can time out. Handle it as "operation interrupted, retry" rather than as a failure of the helper.
-- **OEM battery management and a setsid helper**: One UI's sleep/deep-sleep lists and "Put unused apps to sleep" act on *apps*, so a uid-2000 `app_process` is not placed on a sleep list. But it is also not protected by any foreground-service or job mechanism: it has whatever oom adjustment a shell-spawned process gets, and Samsung's memory pressure policy ("Suspend execution for cached apps", Device care) may still reap processes under pressure. Measured behaviour (survives force-stop, dies on reboot) is consistent with that. Do not rely on the helper surviving a long screen-off period; make re-attach cheap and idempotent (it already is).
+- **OEM battery management and a setsid helper**: One UI's sleep/deep-sleep lists and "Put unused apps to sleep" act on *apps*, so a uid-2000 `app_process` is not placed on a sleep list. It is also not protected by any foreground-service or job mechanism for its own lifetime: it has whatever oom adjustment a shell-spawned process gets, and Samsung's memory pressure policy ("Suspend execution for cached apps", Device care) may still reap processes under pressure. Measured behaviour (survives force-stop, dies on reboot) is consistent with that. Do not rely on the helper surviving a long screen-off period; the keep-ready service relaunches it when possible, and re-attach is cheap and idempotent. OEM battery limits on the app can delay the keep-ready service itself (A53 overnight/Doze and OnePlus 12 are not fully measured).
 - **`adb_wifi_enabled` resets to `0` on reboot**, so the pre-reboot state is not a persistence vector. Confirm the reset is also honoured after an OTA.
 - **Roadmap risk**: Google has been discussing restricting on-device ADB (loopback clients talking to adbd), precisely because a local socket to adbd has been used for privilege escalation. That discussion does not change anything shipped in Android 16, but it is a reason to keep the ADB dependency behind an interface (`Provisioner`) that a future binder-based or OEM-signed implementation could replace without touching the UI.
 - **`adb` 37.0.0 / Android 17** introduces "adb Wi-Fi 2.0" with auto-connect on trusted networks. If the phone later auto-connects to a paired workstation on such a network, assume the ADB door is open more often, which raises the value of SEC-01's "close it after provisioning" advice.
@@ -308,7 +316,9 @@ printf 'deadbeef\n' | nc 127.0.0.1 "$PORT"          # x3, then expect refused
 # 5. Concurrency DoS (SEC-05): hold a connection open, then try the real client
 nc 127.0.0.1 "$PORT" & sleep 600                    # expect owner still served
 # 6. After `adb shell settings put global adb_wifi_enabled 0`, does the helper still answer? (§10)
-# 7. Does the helper process exit after the idle timeout? `adb shell ps -A | grep app_process`
+# 7. Does the helper process exit when the package is absent (lease)? Launch with a nonexistent package and
+#    check after the two 5-minute lease checks; expect exit ~5–10 min awake (A53 measured ~10 min).
+# 8. Does explicit Stop/Forget kill the helper, stop BridgeKeeperService and set auto off?
 ```
 
 ---
@@ -323,8 +333,10 @@ After the fixes above, the following residual risks remain and must be accepted 
 4. **Root and physical access are out of scope by construction.** Nothing here survives an attacker with root or an unlocked device, and the private key cannot be hidden from root because libadb needs it exported.
 5. **Third-party crypto and protocol code is unaudited and unpinned by default.** libadb-android (dual-licensed, with an LGPL SPAKE2 inside), BouncyCastle (one known-affected version reachable through the POM), and JitPack's source-built artifacts are all on the trust path. Pin versions, verify checksums, ship notices, and treat every bump as a security change.
 6. **Platform drift.** On-device ADB access is an active area for Google (proposals to restrict loopback-to-adbd, the Android 17 local-network and cross-profile changes, adb Wi-Fi 2.0 auto-connect). The design's life expectancy depends on the ADB door staying open in its current form; keep a `Provisioner` seam so a platform-signed path can replace it.
+7. **Uninstall lease timing and Clear data (0.4.9).** The uninstall lease is best-effort: two confirmed package-absent checks ~5 minutes apart, so cleanup takes about 5–10 minutes while the device is awake, and device sleep/Doze can delay it. Explicit Stop/Forget is immediate. Force-stop intentionally leaves the helper running for re-attach. Clearing app storage (not uninstalling) leaves the package installed, so the lease does not fire and the helper remains unreachable with no token until the next reboot or uninstall; the app documents this and users can Stop the helper first.
+8. **Background recovery surface (0.4.9).** `BridgeKeeperService` and `BridgeBootReceiver` add a user-enabled background component (low-importance ongoing notification, mDNS browse of `_adb-tls-connect._tcp`, 60 s/30 s liveness polling). They never enable Wireless debugging, never write telephony/secure settings, and stop when keep-ready is off. OEM battery management can delay or prevent recovery; OnePlus 12 / OxygenOS 16 / Android 17 behaviour with the service is hardware-unverified.
 
-**Overall judgement:** acceptable as a PoC on a device the owner controls, provided the token-channel and lifecycle fixes (SEC-02, SEC-03, SEC-04, SEC-05, SEC-06) land before any distribution beyond the author's phone, and provided the revocation story in the UI tells the truth about what "Forget" does and does not stop.
+**Overall judgement:** acceptable as a PoC on a device the owner controls, provided the token-channel and lifecycle fixes (SEC-02, SEC-03, SEC-04, SEC-05, SEC-06) land before any distribution beyond the author's phone, and provided the revocation story in the UI tells the truth about what "Forget" does and does not stop. As of 0.4.9 the token-channel fixes and the lifecycle mitigations (explicit Stop/Forget, package lease, keep-ready service) are implemented; the revocation copy states that system Forget alone does not stop a running helper.
 
 ---
 
@@ -368,7 +380,7 @@ After the fixes above, the following residual risks remain and must be accepted 
 | Token in logs | **Fixed** | `HELPER_READY … token=<redacted>`; the launch command contains no secret to redact |
 | Supply chain: LGPL-3.0 SPAKE2 | **Fixed** | Removed; replaced by Apache-2.0 BoringSSL at a pinned commit (see `docs/licensing-report.md`) |
 | Supply chain: BouncyCastle 1.81 (CVE range) | **Fixed** | The graph now resolves bcprov/bcpkix/bcutil **1.87** |
-| SEC-02/SEC-07 helper outlives force-stop, uninstall and "Forget device" | **Partially mitigated** | Explicit *Stop helper*, `STOP` before *Forget key + token*, and a 30-minute idle exit. A helper still survives an app uninstall until the idle timeout; a lease on `adb_wifi_enabled` remains the recommended follow-up |
+| SEC-02/SEC-07 helper outlives force-stop, uninstall and "Forget device" | **Partially mitigated (further in 0.4.9)** | Explicit *Stop helper*, `STOP` before *Forget pairing*, and in 0.4.9 a package-presence lease replaces the 30-minute idle exit (two confirmed `pm list packages` misses, ~5–10 min awake; failed checks ignored). System Paired devices → Forget alone still does not stop a running helper; see Addendum 3 |
 | SEC-05/SEC-06 DoS and pre-auth throttling | **Open** | One connection at a time with a 5 s timeout; no per-source throttling. Local-only, low impact |
 | Op-set bounds the app, not the uid | **Open by design** | Documented; only a second app or a platform-signed API could change it |
 
@@ -394,21 +406,97 @@ attempt), overlong lines and legitimate access all behave correctly, and the hel
 | SEC-20 | Nothing verified that the *port owner* is our helper when the app talks to a stored port | The client refuses any server whose greeting is not `NONCE …`; measured: a rogue listener on the helper's port makes the operation fail with "backend not bound" instead of writing through it |
 | SEC-21 | The bridge token was reachable in a debuggable build's prefs | Release builds are not debuggable, so `run-as` cannot read `shared_prefs/netmode_bridge.xml` (measured); the token stays app-private |
 
-## Residual risks (unchanged, now with measurements)
+## Residual risks (as of 0.4.9, with measurements)
 
 * The paired ADB key is a full ADB key for the phone. Pairing is user-initiated, revocable in
-  Settings → Wireless debugging → Paired devices, and the app offers Forget key + token.
-* A helper survives an app uninstall until its 30-minute idle exit (measured: it outlived the update
-  uninstall in an earlier round). Recommended follow-up: a lease that keys off "the app has not spoken for N
-  minutes", never off Wireless debugging state, because operating with debugging off is a supported case.
-* The shell uid could do more than the three operations; the op set bounds this app, not the platform.
+  Settings → Wireless debugging → Paired devices, and the app offers **Forget pairing on this phone**.
+* The helper is no longer unlimited by an idle timeout: it stays alive while `com.hossam.netmode` is installed.
+  Uninstall ends it via the package-presence lease (~5–10 min awake; sleep can delay); explicit **Stop helper
+  and automatic reconnect** / **Forget pairing** is immediate. Force-stop leaves it running by design, and
+  clearing app storage leaves it running but unreachable until reboot/uninstall (the package is still
+  installed). System Paired devices → Forget alone does not stop a running helper.
+* The shell uid could do more than the five operations; the op set bounds this app, not the platform. The only
+  process execution is the fixed `cmd phone …` write fallback and the fixed `pm list packages <package>` lease.
+* 0.4.9 adds a keep-ready `specialUse` foreground service and boot/package-replaced receiver; both are gated by
+  `keep_ready`, stop on explicit Stop/Forget, never enable Wireless debugging and never write network modes.
 
-## Permissions in the integrated release APK
+## Permissions in the integrated 0.4.9 release APK
 
 ```
 android.permission.READ_PHONE_STATE              SIM/subscription listing
-android.permission.INTERNET                      loopback ADB transport
-android.permission.POST_NOTIFICATIONS            pairing prompt
+android.permission.INTERNET                      loopback ADB transport + local mDNS discovery
+android.permission.POST_NOTIFICATIONS            pairing prompt + keep-ready notification
+android.permission.ACCESS_NETWORK_STATE          network callback + Wi-Fi notice in manual mode
+android.permission.RECEIVE_BOOT_COMPLETED        restart keep-ready service only when keep_ready is on
+android.permission.FOREGROUND_SERVICE            keep-ready service
+android.permission.FOREGROUND_SERVICE_SPECIAL_USE keep-ready service type
 moe.shizuku.manager.permission.API_V23           optional Shizuku fallback
 ```
-No storage permissions, no `WRITE_SECURE_SETTINGS`, no privileged permissions.
+No storage permissions, no `WRITE_SECURE_SETTINGS`, no accessibility/device-admin, no privileged permissions.
+
+---
+
+# Addendum 3 — no-root hardening 0.4.9 (2026-12-30)
+
+## What changed
+
+* **Uninstall lease replaces the idle timeout.** `BridgeHelperMain` no longer exits after 30 minutes of
+  inactivity. It receives the package name as a validated launch argument and, every 5 minutes, runs the fixed
+  command `/system/bin/pm list packages <package>` (no shell). A definitive absent answer increments a miss
+  counter; two misses exit the helper. A failed/uncertain query is ignored. `BridgeProtocol.API` is now 3 and a
+  helper from an earlier API is stopped before relaunch.
+* **Explicit Stop/Forget is immediate and sticky.** `stopAndDisableAuto()` sets `keep_ready=false` under the
+  same lock used by background relaunch, sends `STOP`, clears the stored port/token, stops
+  `BridgeKeeperService` and cancels its notification. The next successful user-driven Connect in
+  `SetupActivity` re-enables keep-ready. Forget also stops the helper and wipes the ADB identity.
+* **Keep-ready foreground service.** `BridgeKeeperService` (`specialUse` + `FOREGROUND_SERVICE_SPECIAL_USE`)
+  shows a low-importance ongoing notification (`bridge_keeper`). While keep-ready is on it polls helper liveness
+  (60 s alive / 30 s missing retry), listens for default-network changes and connect-only `adbd` mDNS, and
+  relaunches the helper when a port appears. It never writes a setting and never enables Wireless debugging.
+  `BridgeBootReceiver` restarts it on `BOOT_COMPLETED` / `MY_PACKAGE_REPLACED` only when keep-ready is on.
+* **Manual fallback.** `ManualModeActivity` shows Samsung / OnePlus / generic Settings steps, opens phone
+  Settings (`ACTION_WIRELESS_SETTINGS` with `ACTION_SETTINGS` fallback), shows Wi-Fi and auto-reconnect state,
+  and is linked from the tile, home warning card, setup and Advanced. It does not automate Settings, and the
+  app states it cannot read or verify a manual change.
+* **Tile/manual honesty.** Without a usable helper the tile shows "Manual switch" / "Tap for phone Settings"
+  and opens the manual guide instead of a dead end. `MainActivity` shows "Helper offline" or "Automatic
+  reconnect is off" with the manual fallback and reason.
+
+## A53 (SM-A536E, Android 16 / One UI 8) measurements — all PASS unless noted
+
+* Final release build (`versionCode 16`, `versionName 0.4.9`, APK SHA-256 `2426df26…de361`, permanent key
+  cert `5ff14a0b…c74c5`) installed in place over 0.4.8 (`install -r`): pairing/prefs preserved, existing
+  pairing trust shown; helper launched with API 3 and `com.hossam.netmode` package argument (`ps` shows
+  `BridgeHelperMain <port> com.hossam.netmode`); keep-ready defaulted on; `BridgeKeeperService` foreground with
+  `types=0x40000000`, channel `bridge_keeper`.
+* With helper killed while Wi-Fi and Wireless debugging were on: service relaunched helper in ~42–47 s on the
+  final build (earlier cycle with the same logic: ~75 s).
+* With Wi-Fi off and helper killed (earlier cycle): service stayed in "waiting for Wireless debugging" and did
+  not relaunch; after Wi-Fi and Wireless debugging were enabled again: helper relaunched within ~65 s and app
+  showed Connected.
+* Explicit Stop on the final build: helper gone, service stopped, active notification gone; MainActivity showed
+  "Automatic reconnect is off" and manual fallback; Manual Mode showed the stopped-state notice; the QS tile
+  showed "Manual switch / Tap for phone Settings" and opened Manual Mode; Setup Connect started a fresh
+  helper and re-enabled keep-ready. A stale Manual Mode notice after Connect was found and fixed by rebuilding
+  on resume; retested and passed.
+* Manual fallback screen: showed authentic Samsung Settings path, Wi-Fi/auto-reconnect status, reason; opening
+  phone Settings landed on Samsung Connections settings (verified on the final build too).
+* Mode switching on the A53: 4G Only and 5G Auto toggled and readback-verified with the final build.
+* Lease: a standalone helper launched from the final APK as uid 2000 with nonexistent package
+  `com.hossam.netmode.absent` exited after ~10 min (between 9m53s and 10m13s elapsed, two 5-minute lease
+  misses); a standalone helper with installed `com.hossam.netmode` and no client/requests stayed alive past
+  30 minutes, confirming the old idle timeout is gone.
+* Boot recovery on the final build: after reboot `adb_wifi_enabled=0`, no helper, launcher in front;
+  `BridgeBootReceiver` started `BridgeKeeperService` foreground (~50–54 s after `boot_completed` detection on
+  One UI) with the "NetMode waiting for Wireless debugging" notification; after enabling Wireless debugging the
+  helper relaunched within ~10 s and MainActivity showed Connected without re-pairing or Connect.
+* Long screen-off/Doze behaviour was not measured overnight; exact timings are in
+  `docs/a53-acceptance-0.4.9.md`.
+
+## Not verified
+
+* **OnePlus 12 (OxygenOS 16 / Android 17):** no hardware available. The package-presence `pm list packages`
+  lease, the keep-ready service under OxygenOS background management, and boot recovery after Wireless
+  debugging toggles remain unverified on that phone. Do not claim OnePlus results from A53 data.
+* **Long screen-off / Doze:** the service and lease were not run overnight; OEM battery management may delay
+  polling or recovery.

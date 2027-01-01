@@ -34,6 +34,7 @@ public final class NativeBridgeBackend implements NetBackend {
     private static final String K_TOKEN = "handoff_token";
     private static final String K_CONNECT_PORT = "connect_port";
     private static final String K_PAIRED = "paired";
+    private static final String K_KEEP_READY = "keep_ready";
     private static final String STALE_HELPER = "helper is from an earlier build";
     private static final long PROBE_CACHE_MS = 2000;
 
@@ -64,6 +65,19 @@ public final class NativeBridgeBackend implements NetBackend {
     @Override
     public boolean hasPermission() {
         return prefs.getBoolean(K_PAIRED, false);
+    }
+
+    /**
+     * True while the user wants NetMode to keep its helper reachable. Existing paired installs default
+     * to on; an explicit Stop/Forget turns it off until the next successful Connect.
+     */
+    public boolean keepReady() {
+        return hasPermission() && prefs.getBoolean(K_KEEP_READY, true);
+    }
+
+    /** A user-driven Connect succeeded: allow the keep-ready service to recover the helper again. */
+    public synchronized void enableKeepReady() {
+        prefs.edit().putBoolean(K_KEEP_READY, true).apply();
     }
 
     @Override
@@ -136,12 +150,15 @@ public final class NativeBridgeBackend implements NetBackend {
         prefs.edit()
                 .putString("pair_port", String.valueOf(port))
                 .putBoolean(K_PAIRED, ok)
+                // Auto-reconnect starts only after the user-driven Connect in SetupActivity succeeds.
+                .putBoolean(K_KEEP_READY, false)
                 .apply();
         Log.i(TAG, "pair port=" + port + " ok=" + ok);
         return ok;
     }
 
-    public void forget() {
+    public synchronized void forget() {
+        prefs.edit().putBoolean(K_KEEP_READY, false).apply();
         stopHelper();
         BridgeIdentity.forget(context);
         prefs.edit().clear().apply();
@@ -157,7 +174,7 @@ public final class NativeBridgeBackend implements NetBackend {
      * Connects over loopback, launches the helper, reads its READY line and keeps only the port and token.
      * Requires Wireless debugging to be ON (the user enables it; this app never does).
      */
-    public String startHelper() throws Exception {
+    public synchronized String startHelper() throws Exception {
         String connectPort = prefs.getString(K_CONNECT_PORT, "");
         if (connectPort.isEmpty()) {
             throw new IllegalStateException("no Wireless debugging port yet — open Settings → Wireless "
@@ -166,7 +183,31 @@ public final class NativeBridgeBackend implements NetBackend {
         return startHelper(Integer.parseInt(connectPort));
     }
 
-    public String startHelper(int connectPort) throws Exception {
+    public synchronized String startHelper(int connectPort) throws Exception {
+        return startHelperLocked(connectPort);
+    }
+
+    /**
+     * The keep-ready service's entry point. It re-checks the user's consent under the same lock that
+     * Stop/Forget takes, so an in-flight background reconnect can never overwrite an explicit Stop.
+     */
+    public synchronized String startHelperFromKeeper(int connectPort) throws Exception {
+        if (!keepReady()) {
+            throw new IllegalStateException("automatic reconnect is off");
+        }
+        return startHelperLocked(connectPort);
+    }
+
+    private String startHelperLocked(int connectPort) throws Exception {
+        // Another caller (activity, keep-ready service) may have connected us already.
+        lastProbeMs = 0;
+        refreshReachability();
+        if (reachable) {
+            return helperPort() + " uid=2000";
+        }
+        if (STALE_HELPER.equals(lastError)) {
+            stopStaleHelper();
+        }
         prefs.edit().remove(K_TOKEN).remove(K_HELPER_PORT).apply();
         BridgeAdb adb = BridgeAdb.get(context);
         if (!adb.connect("127.0.0.1", connectPort)) {
@@ -211,6 +252,7 @@ public final class NativeBridgeBackend implements NetBackend {
     private String launch(BridgeAdb adb, int channelPort) throws Exception {
         String command = "CLASSPATH=" + context.getPackageCodePath()
                 + " setsid app_process /system/bin " + BridgeHelperMain.class.getName() + " " + channelPort
+                + " " + context.getPackageName()
                 + " < /dev/null 2>/dev/null & sleep 3";
         AdbStream stream = adb.openStream("shell:" + command);
         try {
@@ -230,7 +272,7 @@ public final class NativeBridgeBackend implements NetBackend {
         return null;
     }
 
-    public void stopHelper() {
+    public synchronized void stopHelper() {
         String port = helperPort();
         String token = prefs.getString(K_TOKEN, null);
         if (!port.isEmpty() && token != null) {
@@ -243,6 +285,26 @@ public final class NativeBridgeBackend implements NetBackend {
         prefs.edit().remove(K_HELPER_PORT).remove(K_TOKEN).apply();
         service = null;
         reachable = false;
+        lastProbeMs = 0;
+    }
+
+    /** Explicit user Stop: end the helper and keep the background service from relaunching it. */
+    public synchronized void stopAndDisableAuto() {
+        prefs.edit().putBoolean(K_KEEP_READY, false).apply();
+        stopHelper();
+    }
+
+    private void stopStaleHelper() {
+        String port = helperPort();
+        String token = prefs.getString(K_TOKEN, null);
+        if (port.isEmpty() || token == null) {
+            return;
+        }
+        try {
+            new BridgeHelperClient(Integer.parseInt(port), token).stop();
+        } catch (Throwable ignored) {
+            // an old protocol may not understand STOP; clearing its token still disarms it
+        }
     }
 
     public void setConnectPort(String port) {

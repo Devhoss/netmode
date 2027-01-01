@@ -1,6 +1,12 @@
 # NetMode 0.2-bridge — integration report
 
-**What shipped:** one APK, `com.hossam.netmode` version 0.2-bridge (versionCode 2), that carries its own
+> **Historical record for 0.2-bridge / 0.2.1-bridge.** The current build is 0.4.9; its no-root hardening
+> (package-presence lease replacing the 30-minute idle exit, keep-ready foreground service + boot receiver,
+> explicit Stop/Forget semantics, manual fallback, permissions) and A53 validation are in the final section
+> below and in `docs/a53-acceptance-0.4.9.md`. Where this report says "helper idles out after 30 minutes",
+> "no lease implemented", or lists only four permissions, that is historical and superseded by 0.4.9.
+
+**What shipped (0.2-bridge):** one APK, `com.hossam.netmode` version 0.2-bridge (versionCode 2), that carries its own
 privileged backend (native bridge over the phone's Wireless debugging), keeps Shizuku as an optional
 fallback, and leaves the switching engine, Quick Settings tile, SIM handling, baselines and readback
 verification exactly as they were.
@@ -96,7 +102,7 @@ argv, never logged (`helper ready on N (token redacted)`), each connection authe
 `HMAC-SHA256(token, nonce)` over a per-connection nonce, constant-time compare, 512-byte line cap, 5 s
 socket timeout, one connection at a time, `STOP` for explicit shutdown and a 30-minute idle exit.
 
-## Lifecycle
+## Lifecycle (0.2-bridge; superseded by 0.4.9 below)
 
 | Scenario | Behaviour |
 |---|---|
@@ -132,9 +138,9 @@ No copyleft in the APK. Full inventory in `docs/dependency-inventory.md`; decisi
 2. **OnePlus 13 remains unverified.** Nothing in this build is OEM-specific, but the shell's
    `MODIFY_PHONE_STATE`, the Wireless debugging port layout and OxygenOS's background handling are unknown.
    Test instructions: `docs/testing-on-oneplus-13.md`.
-3. A helper survives an app uninstall until the idle timeout (security report SEC-02/SEC-07). A lease that
-   exits when the app has been gone for N minutes, without ever keying off Wireless debugging (which must
-   stay allowed to be off), is the recommended follow-up.
+3. ~~A helper survives an app uninstall until the idle timeout~~ — **addressed in 0.4.9**: the idle timeout was
+   replaced by a package-presence lease (`/system/bin/pm list packages <package>` every 5 min, exit after two
+   confirmed misses; failed queries ignored). Explicit Stop/Forget is immediate. See the 0.4.9 section below.
 4. Only Android 16 / One UI 8 was available; earlier Android versions are untested.
 5. The helper is a shell-uid process with a three-operation socket, but a shell-uid process can in principle
    do more — the restricted op set bounds *this app*, not the uid. Documented, not "solved".
@@ -191,8 +197,53 @@ helper alive.
 
 ### What the idle/reset measurement established — and what it did not
 
-* Expiry with no traffic: measured twice (helper gone after 30 minutes of silence).
+* Expiry with no traffic: measured twice (helper gone after 30 minutes of silence) on 0.2-bridge. **0.4.9 removed
+  the idle timeout**; the helper now stays alive while NetMode is installed and exits via the package lease
+  after uninstall.
 * Reset by traffic near the boundary: the request at T+21 min was accepted and the process was still alive
   afterwards, but the confirmation check at T+35 min fell inside the machine's outage, so it is not a
-  completed timed run. Behaviour is covered by the code above and by the 0.2.1 restriction; a repeat of that
-  single timed check is the only outstanding item.
+  completed timed run. This is historical for 0.2.1; the idle watchdog no longer exists in 0.4.9.
+
+---
+
+## 0.4.9 — no-root hardening, lease, keep-ready service and manual fallback (2026-12-30)
+
+Full behaviour and A53 measurements are in `docs/a53-acceptance-0.4.9.md`; security analysis is in
+`docs/security-report.md` (Addendum 3). Summary of what changed from 0.2.x/0.4.8:
+
+* **No idle timeout.** The helper stays alive while `com.hossam.netmode` is installed. A daemon lease thread
+  runs `/system/bin/pm list packages <package>` (fixed argv, package validated `[A-Za-z0-9._]+`) every 5 minutes;
+  two definitive "absent" answers exit; a failed query never kills a working helper. `BridgeProtocol.API` = 3;
+  the launch command passes the package name after the port. Stale lower-API helpers are stopped before relaunch.
+* **Keep-ready foreground service.** `BridgeKeeperService` uses `FOREGROUND_SERVICE_SPECIAL_USE` with a
+  low-importance ongoing notification (`bridge_keeper`). While `keep_ready` is on it polls helper liveness
+  (60 s alive / 30 s missing retry), listens for network changes and connect-only `_adb-tls-connect._tcp`
+  discovery, and relaunches the helper when `adbd` advertises a port. It never enables Wireless debugging or
+  writes any setting. `BridgeBootReceiver` restarts the service after `BOOT_COMPLETED`/`MY_PACKAGE_REPLACED`
+  only when keep-ready is on.
+* **Explicit Stop / Forget.** *Stop helper and automatic reconnect* sets `keep_ready=false` under the backend
+  lock, sends STOP, clears port/token, stops the service and cancels the notification; background relaunch is
+  refused until the next user-driven Connect in Setup. Forget does the same, then clears the pairing identity.
+* **Manual fallback.** `ManualModeActivity` shows Samsung/OnePlus/generic Settings paths, opens phone Settings
+  (`ACTION_WIRELESS_SETTINGS`, fallback `ACTION_SETTINGS`), states Wi-Fi and automatic-reconnect status, shows
+  the reason, and is linked from the tile, MainActivity warning card, Setup and Advanced. The tile shows
+  "Manual switch" / "Tap for phone Settings" when no helper is available. The app never claims to read or
+  verify a manual mode.
+* **Permissions:** `READ_PHONE_STATE`, `INTERNET`, `POST_NOTIFICATIONS`, `ACCESS_NETWORK_STATE`,
+  `RECEIVE_BOOT_COMPLETED`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`,
+  `moe.shizuku.manager.permission.API_V23`. No root, secure-settings write, accessibility, Device Owner, or
+  new dangerous runtime permissions.
+* **Measured on A53 (SM-A536E, Android 16 / One UI 8, final release build signed with the permanent key
+  `5ff14a0b…c74c5`, APK SHA-256 `2426df26…de361`):** in-place update with pairing/prefs preserved; API 3
+  helper with package arg; foreground service + low-importance notification; final-build kill-while-ready
+  relaunch in ~42–47 s (earlier cycle ~75 s); Wi-Fi off + kill -> waiting state without relaunch (earlier
+  cycle), and boot waiting with `adb_wifi_enabled=0` on the final build; Wi-Fi/Wireless debugging back ->
+  automatic relaunch; explicit Stop -> helper gone, service stopped, notification gone, MainActivity/Manual
+  Mode/QS tile stopped states, auto off until Setup Connect; manual fallback screen, Samsung Settings
+  shortcut and a `ManualModeActivity` resume-refresh fix retested on the final build; 4G Only/5G Auto toggles
+  readback-verified on the final build; absent-package lease helper exited after ~10 min and a present-package
+  standalone helper with no requests stayed alive past 30 min; boot recovery after reboot verified
+  (keeper foreground, waiting notification, helper relaunched within ~10 s of enabling Wireless debugging,
+  Connected without re-pairing). Details and exact timings are in `docs/a53-acceptance-0.4.9.md`.
+* **Not verified:** OnePlus 12 (OxygenOS 16 / Android 17) package lease, service and boot recovery remain
+  hardware-unverified. Long screen-off/Doze behaviour is not measured overnight.

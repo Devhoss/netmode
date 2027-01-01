@@ -141,9 +141,10 @@ sequenceDiagram
 ## 5. The two real risks for both approaches
 
 1. **Port randomization + reboot.** Wireless debugging keeps its paired key but changes port on every toggle
-   and reboot. mDNS discovery handles it; manual entry is the fallback. Auto-recovery after reboot is
-   *plausible* (a boot receiver + mDNS + persisted key) but **unverified** — and it would be a genuine
-   improvement over Shizuku, which requires a manual restart. Not promised until measured.
+   and reboot. mDNS discovery handles it; manual entry is the fallback. Since 0.4.9 a boot receiver restarts
+   the keep-ready foreground service, which relaunches the helper once the user turns Wireless debugging back
+   on (the app never turns it on). Measured on the A53 (Android 16): see
+   `docs/a53-acceptance-0.4.9.md`. The OnePlus 12 (OxygenOS 16 / Android 17) path remains hardware-unverified.
 2. **Android 17 local-network permission.** From `targetSdk` 37 ("Bun"), `NsdManager` browsing requires
    `ACCESS_LOCAL_NETWORK`, otherwise only services chosen through a system UI picker are resolvable. Mitigation
    is already in the design: manual port entry keeps working without mDNS.
@@ -238,12 +239,18 @@ last shared resource with the adbd session. Whether that is enough on OxygenOS i
 processes when adbd stops. Since the app cannot prevent an OS kill, it instead listens for adbd's
 advertised port (mDNS, as the setup screen already did) while the helper is missing and starts a new one
 by itself as soon as the user turns Wireless debugging back on — no Reconnect tap, and still no
-turning Wireless debugging on behind the user's back.
+turning Wireless debugging on behind the user's back. In 0.4.9 this watcher moved into a low-priority
+`specialUse` foreground service (`BridgeKeeperService`), so it also survives the app being closed and is
+restarted after boot / in-place update by `BridgeBootReceiver` while the user has keep-ready enabled. The
+A53 measurements are in `docs/a53-acceptance-0.4.9.md`; the OnePlus 12 path is still not hardware-tested.
 
 **Finding 3 — reboot recovery cannot be silent.** `adb_wifi_enabled` came back as `0` after a reboot, so after a
-restart there is no endpoint to relaunch the helper from. Reconnect after the user re-enables it needs **no
-re-pairing** (the key persists). Silent recovery would need a one-time `WRITE_SECURE_SETTINGS` grant plus
-`BOOT_COMPLETED` — unverified, and a product decision.
+restart there is no endpoint to relaunch the helper from until the user turns Wireless debugging on again.
+Reconnect after the user re-enables it needs **no re-pairing** (the key persists). Silent recovery would need a
+one-time `WRITE_SECURE_SETTINGS` grant — deliberately not requested, and not a product goal. Instead the app
+shows a low-priority "waiting for Wireless debugging" notification, and when the user turns the switch on the
+keep-ready service relaunches the helper by itself. Away from Wi-Fi, where Wireless debugging cannot be turned
+on, `ManualModeActivity` gives OEM-specific Settings paths so the user is not stranded.
 
 **One licence caveat.** `libadb-android` is Apache-2.0-clean, but its transitive `spake2-java` is **LGPL-3.0**, on
 the pairing path only. Apache-only would require replacing SPAKE2 or open-sourcing the app.
@@ -251,3 +258,15 @@ the pairing path only. Apache-only would require replacing SPAKE2 or open-sourci
 **Verdict unchanged, with gates:** integrate only after the reboot story, the pairing UX (notification + RemoteInput,
 not the PoC's broadcast scaffolding) and the LGPL decision are settled. Keep Shizuku as the production backend until
 then.
+
+## 13. Post-PoC implementation update (0.4.9, 2026-12-30)
+
+The gates above were settled in the integrated app: pairing UX uses the notification/reply flow, the SPAKE2
+LGPL dependency was replaced with Apache-2.0 BoringSSL, and the helper now has a package-presence lease
+instead of an idle timeout (it queries `pm list packages <package>` with fixed arguments every 5 minutes and
+exits after two confirmed misses; explicit Stop/Forget is immediate). A user-enabled, low-priority
+`specialUse` foreground service (`BridgeKeeperService`) plus `BridgeBootReceiver` handle reconnect when
+Wireless debugging returns, and `ManualModeActivity` covers the no-Wi-Fi/no-helper case. It never enables
+Wireless debugging, never writes a debugging setting, and adds no root/Shizuku/accessibility path.
+The A53 (Android 16) validation is recorded in `docs/a53-acceptance-0.4.9.md`; OnePlus 12 (Android 17)
+remains unverified on hardware.
